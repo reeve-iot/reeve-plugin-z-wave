@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Reeve.Adapters.ZWave.Contracts/Reeve.Adapters.ZWave.Contracts.csproj" />
+    <Project Path="src/Reeve.Plugins.ZWave/Reeve.Plugins.ZWave.csproj" />
+    <Project Path="src/Reeve.Adapters.ZWave/Reeve.Adapters.ZWave.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Reeve.Adapters.ZWave.Tests/Reeve.Adapters.ZWave.Tests.csproj" />
+    <Project Path="tests/Reeve.Plugins.ZWave.Tests/Reeve.Plugins.ZWave.Tests.csproj" />
+    <Project Path="tests/Reeve.Adapters.ZWave.SessionTests/Reeve.Adapters.ZWave.SessionTests.csproj" />
+    <Project Path="tests/Reeve.Adapters.ZWave.IntegrationTests/Reeve.Adapters.ZWave.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to this project are recorded here, following
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The plugin and the adapter image are released together
+under one `vX.Y.Z` tag.
+
+## [1.0.0] - Unreleased
+
+First release, built against the Reeve 1.0.0 SDK. It needs Reeve 1.0.0 or later.
+
+### Added
+
+- The Z-Wave plugin (`ghcr.io/reeve-iot/reeve-plugin-z-wave`) and its adapter image
+  (`ghcr.io/reeve-iot/reeve-plugin-z-wave/zwave-adapter`, for `linux/amd64` and `linux/arm64`), which Reeve deploys
+  from the plugin's `zwave-adapter` workload onto the node that holds the Z-Wave USB controller.
+- Devices from these command classes: Binary Switch, Multilevel Switch, Color Switch, Binary Sensor, Multilevel Sensor,
+  Meter, Notification, Battery, Door Lock, Thermostat Mode, Thermostat Setpoint and Central Scene. A node becomes a
+  light, lock, thermostat, switch, smoke and CO detector, gas detector, sensor or scene controller, or an unknown
+  device whose values stay raw.
+- Control of switches, door locks and thermostats. A switch with several Binary Switch endpoints appears as one
+  channel per endpoint. Thermostat temperatures convert between Celsius and Fahrenheit, and setpoints are typed
+  (heating and cooling).
+- Sensor readings for temperature, humidity, illuminance, CO2, VOC, particulate matter, formaldehyde, soil moisture,
+  noise, UV, power, energy, voltage, current, contact, motion, occupancy, leak, vibration and tamper, with accumulated
+  energy converted to watt-hours.
+- Central Scene button presses as device events: single, double and triple click, hold and release.
+- The **Add a Z-Wave device** instance action, with secure (S2, or S0 for devices that need it) and insecure
+  inclusion, a security class grant step, a PIN step for the device key, and a refusal of secure inclusion until all
+  four network keys are configured.
+- Network key handling by environment variable only, with a one-way hash that flags changed keys at start-up.
+- Redescribe with an interview refresh for a node.
+- A supervised `zwave-js-server` with restart backoff and crash-loop reporting, a health endpoint on port 8081, and
+  the `reeve_zwave_*` metric instruments.
+- A cache volume (`/var/lib/zwave-js`) for the zwave-js network cache.
+- Third-party notices for the NuGet, npm, Node.js and Alpine packages in the adapter image.
+
+[1.0.0]: https://github.com/reeve-iot/reeve-plugin-z-wave/releases/tag/v1.0.0

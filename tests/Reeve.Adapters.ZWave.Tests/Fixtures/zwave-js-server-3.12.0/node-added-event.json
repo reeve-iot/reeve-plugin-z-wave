@@ -1,0 +1,106 @@
+{
+  "type": "event",
+  "event": {
+    "source": "controller",
+    "event": "node added",
+    "node": {
+      "nodeId": 6,
+      "index": 0,
+      "status": 0,
+      "ready": false,
+      "isListening": true,
+      "isRouting": true,
+      "isSecure": false,
+      "interviewAttempts": 0,
+      "endpoints": [
+        {
+          "nodeId": 6,
+          "index": 0,
+          "deviceClass": {
+            "basic": {
+              "key": 4,
+              "label": "Routing End Node"
+            },
+            "generic": {
+              "key": 16,
+              "label": "Binary Switch"
+            },
+            "specific": {
+              "key": 1,
+              "label": "Binary Power Switch"
+            },
+            "mandatorySupportedCCs": [],
+            "mandatoryControlledCCs": []
+          },
+          "commandClasses": [
+            {
+              "id": 94,
+              "name": "Z-Wave Plus Info",
+              "version": 0,
+              "isSecure": false
+            },
+            {
+              "id": 37,
+              "name": "Binary Switch",
+              "version": 0,
+              "isSecure": false
+            },
+            {
+              "id": 114,
+              "name": "Manufacturer Specific",
+              "version": 0,
+              "isSecure": false
+            },
+            {
+              "id": 134,
+              "name": "Version",
+              "version": 0,
+              "isSecure": false
+            }
+          ]
+        }
+      ],
+      "values": [],
+      "isFrequentListening": false,
+      "maxDataRate": 100000,
+      "supportedDataRates": [
+        40000,
+        100000
+      ],
+      "protocolVersion": 3,
+      "supportsBeaming": true,
+      "supportsSecurity": false,
+      "nodeType": 1,
+      "deviceClass": {
+        "basic": {
+          "key": 4,
+          "label": "Routing End Node"
+        },
+        "generic": {
+          "key": 16,
+          "label": "Binary Switch"
+        },
+        "specific": {
+          "key": 1,
+          "label": "Binary Power Switch"
+        },
+        "mandatorySupportedCCs": [],
+        "mandatoryControlledCCs": []
+      },
+      "interviewStage": "ProtocolInfo",
+      "statistics": {
+        "commandsTX": 0,
+        "commandsRX": 0,
+        "commandsDroppedRX": 0,
+        "commandsDroppedTX": 0,
+        "timeoutResponse": 0
+      },
+      "isControllerNode": false,
+      "keepAwake": false,
+      "protocol": 0
+    },
+    "result": {
+      "lowSecurity": false
+    }
+  }
+}

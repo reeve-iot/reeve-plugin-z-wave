@@ -1,0 +1,572 @@
+using System.Globalization;
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Reeve.Adapters.Protocol;
+using Reeve.Adapters.ZWave.Contracts;
+using Reeve.Contracts.Devices.Canonical;
+using Reeve.PluginAbstractions;
+using Reeve.PluginAbstractions.Diagnostics;
+
+namespace Reeve.Plugins.ZWave;
+
+public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAdapterTelemetryIngestor
+{
+    public const string AdapterWorkloadId = "zwave-adapter";
+
+    private readonly Guid _instanceId;
+    private readonly string _adapterInstanceId;
+    private readonly IPluginHostServices _hostServices;
+    private readonly ILogger _logger;
+
+    private readonly IWorkloadCommandSender? _commandSender;
+
+    private readonly ConcurrentDictionary<string, TypedDiscoveredDevice> _deviceRegistry = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<int, ZwaveDiscoveryEnvelope> _knownNodes = new();
+    private readonly ConcurrentDictionary<int, PendingRedescribe> _pendingRedescribes = new();
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, object?>> _reportedState = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(int NodeId, int CommandClass), byte> _unmappedCommandClassesWarned = new();
+
+    private volatile bool _adapterOnline;
+
+    public ZWavePlugin(Guid instanceId, IReadOnlyDictionary<string, string> config, IPluginHostServices hostServices)
+    {
+        _instanceId = instanceId;
+        _hostServices = hostServices;
+        _logger = hostServices.Logger;
+
+        _adapterInstanceId = config.TryGetValue("AdapterInstanceId", out var aid) && !string.IsNullOrWhiteSpace(aid) ? aid : "default";
+        if (_adapterInstanceId.Contains(':'))
+        {
+            throw new ArgumentException("AdapterInstanceId must not contain ':'; device ids are '<AdapterInstanceId>:<node id>'.", nameof(config));
+        }
+
+        _commandSender = hostServices.TryGet<IWorkloadCommandSender>();
+        if (_commandSender is null)
+        {
+            _logger.LogWarning(
+                "[ZWave:{InstanceId}] the workloads.command facade is not available (permission not granted); " +
+                "device + pairing commands cannot reach the Z-Wave sidecar until it is granted.", _instanceId);
+        }
+    }
+
+    public string AdapterInstanceId => _adapterInstanceId;
+
+    public bool AdapterOnline => _adapterOnline;
+
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task TriggerResyncAsync(CancellationToken cancellationToken)
+    {
+        return Task.CompletedTask;
+    }
+
+    public async Task SendDeviceCommandAsync(string deviceSourceId, string commandName, string payloadJson, CancellationToken cancellationToken)
+    {
+        if (!TryParseSourceId(deviceSourceId, out var nodeId))
+        {
+            throw new ArgumentException($"deviceSourceId '{deviceSourceId}' is not a Z-Wave natural key", nameof(deviceSourceId));
+        }
+
+        object? value = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(payloadJson);
+            value = doc.RootElement.TryGetProperty(commandName, out var prop)
+                ? UnboxJson(prop)
+                : UnboxJson(doc.RootElement);
+        }
+        catch (JsonException)
+        {
+            value = payloadJson;
+        }
+
+        var envelope = ZWaveCommandClassMapper.TryBuildCommand(_adapterInstanceId, nodeId, commandName, value);
+        if (envelope is null)
+        {
+            throw new InvalidOperationException($"Command '{commandName}' is not supported by the Z-Wave plugin.");
+        }
+
+        await DispatchSetValueAsync(envelope, cancellationToken);
+    }
+
+    public async Task SendDeviceCommandAsync(string deviceSourceId, DeviceCommand command, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        if (!TryParseSourceId(deviceSourceId, out var nodeId))
+        {
+            throw new ArgumentException($"deviceSourceId '{deviceSourceId}' is not a Z-Wave natural key", nameof(deviceSourceId));
+        }
+
+        if (!_deviceRegistry.TryGetValue(deviceSourceId, out var discovered))
+        {
+            throw new KeyNotFoundException(
+                $"No Z-Wave discovery record for '{deviceSourceId}'; the device's vendor keys are unknown, " +
+                "so the canonical command cannot be translated to a set-value payload.");
+        }
+
+        var wirePayload = ZWaveCommandTranslator.Translate(command, discovered);
+
+        _logger.LogDebug(
+            "[ZWave:{InstanceId}] SendDeviceCommandAsync (typed): sourceId={SourceId}, deviceType={DeviceType}, payload={Payload}",
+            _instanceId, deviceSourceId, command.DeviceType, JsonSerializer.Serialize(wirePayload, ZWavePluginJson.Default.IReadOnlyDictionaryStringObject));
+
+        var envelopes = wirePayload
+            .Select(entry => ZWaveCommandClassMapper.TryBuildCommand(_adapterInstanceId, nodeId, entry.Key, entry.Value)
+                ?? throw new InvalidOperationException($"Command feature '{entry.Key}' is not supported by the Z-Wave plugin."))
+            .ToList();
+
+        foreach (var envelope in envelopes)
+        {
+            await DispatchSetValueAsync(envelope, cancellationToken);
+        }
+    }
+
+    private async Task DispatchSetValueAsync(ZwaveCommandEnvelope envelope, CancellationToken cancellationToken)
+    {
+        if (_commandSender is null)
+        {
+            throw new InvalidOperationException(
+                "The workloads.command facade is not available (permission not granted); the Z-Wave command " +
+                "cannot be delivered to the sidecar.");
+        }
+
+        var command = new AdapterCommand(
+            CommandKind: ZwaveCommandKinds.SetValue,
+            CorrelationId: envelope.CorrelationId == Guid.Empty ? Guid.NewGuid() : envelope.CorrelationId,
+            PayloadJson: JsonSerializer.Serialize(envelope, ZWavePluginJson.Default.ZwaveCommandEnvelope));
+
+        var dispatch = await _commandSender.SendAdapterCommandAsync(AdapterWorkloadId, command, cancellationToken);
+        _adapterOnline = dispatch.Delivered > 0;
+
+        if (dispatch.Delivered == 0)
+        {
+            throw new InvalidOperationException(
+                $"Z-Wave set-value for node {envelope.NodeId} was not delivered to any online sidecar " +
+                $"(outcome={dispatch.Outcome}, matched={dispatch.Matched}, failed={dispatch.Failed}).");
+        }
+    }
+
+    public bool SupportsTypedCommands => true;
+
+    public bool SupportsRedescribe => true;
+
+    public async ValueTask<RedescribeResult> RedescribeDeviceAsync(
+        string deviceSourceId, RedescribeOptions options, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var expectedPrefix = $"{_adapterInstanceId}:";
+        if (!deviceSourceId.StartsWith(expectedPrefix, StringComparison.Ordinal) ||
+            !TryParseSourceId(deviceSourceId, out var nodeId))
+        {
+            return new RedescribeResult.Unreachable($"No known Z-Wave device matches '{deviceSourceId}'.");
+        }
+
+        if (_commandSender is null)
+        {
+            return !options.Interview && _knownNodes.TryGetValue(nodeId, out var cachedWithoutSender)
+                ? DescribeCurrent(cachedWithoutSender, deviceSourceId)
+                : options.Interview
+                    ? new RedescribeResult.NotSupported("Z-Wave adapter is not ready.")
+                    : new RedescribeResult.Unreachable($"No known Z-Wave device matches '{deviceSourceId}'.");
+        }
+
+        WorkloadSessionOwnership ownership;
+        try
+        {
+            ownership = await _commandSender.GetSessionOwnershipAsync(AdapterWorkloadId, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not resolve Z-Wave adapter ownership for redescribe");
+            return new RedescribeResult.NotSupported("Z-Wave adapter is not ready.");
+        }
+        if (ownership == WorkloadSessionOwnership.Remote)
+        {
+            return new RedescribeResult.NotOwner();
+        }
+        if (!options.Interview)
+        {
+            if (!_knownNodes.TryGetValue(nodeId, out var current))
+            {
+                return new RedescribeResult.Unreachable($"No known Z-Wave device matches '{deviceSourceId}'.");
+            }
+
+            return DescribeCurrent(current, deviceSourceId);
+        }
+
+        if (ownership is WorkloadSessionOwnership.NoTarget or WorkloadSessionOwnership.NoSession)
+        {
+            return new RedescribeResult.NotSupported("Z-Wave adapter session is not ready.");
+        }
+
+        if (ownership != WorkloadSessionOwnership.Local)
+        {
+            return await InterviewAsync(deviceSourceId, nodeId, cancellationToken);
+        }
+
+        var pending = new PendingRedescribe();
+        _pendingRedescribes[nodeId] = pending;
+        RedescribeResult? outcome = null;
+        try
+        {
+            outcome = await InterviewAsync(deviceSourceId, nodeId, cancellationToken);
+            return outcome;
+        }
+        finally
+        {
+            if (SettleRedescribe(nodeId, pending, outcome is RedescribeResult.Described) is { } unannounced)
+            {
+                try
+                {
+                    await _hostServices.DeviceEvents.DeviceDiscoveredAsync(unannounced, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "[ZWave:{InstanceId}] could not announce {SourceId} after its redescribe ended",
+                        _instanceId, unannounced.SourceId);
+                }
+            }
+        }
+    }
+
+    private async ValueTask<RedescribeResult> InterviewAsync(string deviceSourceId, int nodeId, CancellationToken cancellationToken)
+    {
+        var correlationId = Guid.NewGuid();
+        var control = new ZwaveControlCommand(_adapterInstanceId, correlationId, "refresh_info", nodeId, null);
+        var command = new AdapterCommand(ZwaveCommandKinds.Control, correlationId, JsonSerializer.Serialize(control, ZWavePluginJson.Default.ZwaveControlCommand));
+        WorkloadCommandAwaitResult result;
+        try
+        {
+            result = await _commandSender!.SendAdapterCommandAndAwaitAsync(
+                AdapterWorkloadId, command, TimeSpan.FromSeconds(120), cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Z-Wave redescribe request failed for {SourceId}", deviceSourceId);
+            return new RedescribeResult.NotSupported("Z-Wave adapter is not ready.");
+        }
+
+        if (result.Outcome != WorkloadCommandAwaitOutcome.Completed || result.Response is null)
+        {
+            return new RedescribeResult.NotSupported("Z-Wave adapter is not ready.");
+        }
+        if (!result.Response.Success)
+        {
+            if (string.Equals(result.Response.ErrorCode, ZwaveErrorCodes.UnknownNode, StringComparison.Ordinal))
+            {
+                return new RedescribeResult.Unreachable($"No known Z-Wave device matches '{deviceSourceId}'.");
+            }
+            return new RedescribeResult.NotSupported("Z-Wave adapter is not ready.");
+        }
+
+        ZwaveDiscoveryEnvelope? refreshed;
+        try
+        {
+            refreshed = string.IsNullOrWhiteSpace(result.Response.PayloadJson)
+                ? null
+                : JsonSerializer.Deserialize(result.Response.PayloadJson, ZWavePluginJson.Default.ZwaveDiscoveryEnvelope);
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogWarning(ex, "Z-Wave redescribe returned malformed node data for {SourceId}", deviceSourceId);
+            return new RedescribeResult.NotSupported("Z-Wave adapter is not ready.");
+        }
+        if (refreshed is null || refreshed.NodeId != nodeId)
+        {
+            return new RedescribeResult.NotSupported("Z-Wave adapter is not ready.");
+        }
+
+        _knownNodes[nodeId] = refreshed;
+        var typed = ClassifyNodeSnapshot(refreshed);
+        PruneReportedState(deviceSourceId, typed);
+        SeedReportedState(deviceSourceId, refreshed, typed);
+        _deviceRegistry[deviceSourceId] = typed;
+        return new RedescribeResult.Described([typed], [], []);
+    }
+
+    private TypedDiscoveredDevice? SettleRedescribe(int nodeId, PendingRedescribe pending, bool described)
+    {
+        lock (pending)
+        {
+            if (described && pending.Absorbed is null)
+            {
+                pending.AwaitingFrame = true;
+                return null;
+            }
+            Retire(nodeId, pending);
+            return described ? null : pending.Absorbed;
+        }
+    }
+
+    private bool AbsorbedByRedescribe(int nodeId, TypedDiscoveredDevice typed)
+    {
+        ExpireSettledRedescribes(exceptNodeId: nodeId);
+        if (!_pendingRedescribes.TryGetValue(nodeId, out var pending)) return false;
+        lock (pending)
+        {
+            if (pending.Settled) return false;
+            if (pending.AwaitingFrame)
+            {
+                Retire(nodeId, pending);
+            }
+            else
+            {
+                pending.Absorbed = typed;
+            }
+            return true;
+        }
+    }
+
+    private void ExpireSettledRedescribes(int? exceptNodeId)
+    {
+        foreach (var (nodeId, pending) in _pendingRedescribes)
+        {
+            if (nodeId == exceptNodeId) continue;
+            lock (pending)
+            {
+                if (pending.AwaitingFrame && !pending.Settled) Retire(nodeId, pending);
+            }
+        }
+    }
+
+    private void Retire(int nodeId, PendingRedescribe pending)
+    {
+        pending.Settled = true;
+        _pendingRedescribes.TryRemove(new KeyValuePair<int, PendingRedescribe>(nodeId, pending));
+    }
+
+    private sealed class PendingRedescribe
+    {
+        public TypedDiscoveredDevice? Absorbed { get; set; }
+        public bool AwaitingFrame { get; set; }
+        public bool Settled { get; set; }
+    }
+
+    public PluginHealthReport GetHealth()
+    {
+        var (status, message) = _commandSender is null
+            ? (PluginHealthStatus.Degraded, "workloads.command facade not granted; cannot command the Z-Wave sidecar.")
+            : (PluginHealthStatus.Healthy, $"Z-Wave plugin ready; adapter={_adapterInstanceId}.");
+        return new PluginHealthReport(status, message, DateTimeOffset.UtcNow);
+    }
+
+    public Task<IReadOnlyDictionary<string, object?>> CollectAsync(CancellationToken ct)
+    {
+        IReadOnlyDictionary<string, object?> data = new Dictionary<string, object?>
+        {
+            ["adapterOnline"] = _adapterOnline,
+            ["adapterInstanceId"] = _adapterInstanceId,
+            ["knownNodeCount"] = _deviceRegistry.Count,
+            ["commandFacadeGranted"] = _commandSender is not null
+        };
+        return Task.FromResult(data);
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    private async Task ProcessValueUpdateAsync(string payload)
+    {
+        var envelope = JsonSerializer.Deserialize(payload, ZWavePluginJson.Default.ZwaveValueUpdateEnvelope);
+        if (envelope is null) return;
+
+        var sourceId = BuildSourceId(envelope.NodeId);
+        if (IsMultiEndpointSwitch(sourceId) && envelope.CommandClass == ZWaveCommandClassMapper.CommandClassIds.SwitchBinary
+            && envelope.Endpoint is null or 0)
+        {
+            return;
+        }
+
+        if (envelope.CommandClass == ZWaveCommandClassMapper.CommandClassIds.CentralScene
+            && string.Equals(envelope.Property, ZWaveCommandClassMapper.CentralSceneProperty, StringComparison.Ordinal)
+            && _deviceRegistry.ContainsKey(sourceId))
+        {
+            await ProcessCentralSceneEventAsync(envelope, payload);
+            return;
+        }
+
+        if (envelope.CommandClass is ZWaveCommandClassMapper.CommandClassIds.SwitchBinary or ZWaveCommandClassMapper.CommandClassIds.SwitchMultilevel
+            && !string.Equals(envelope.Property, "currentValue", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _deviceRegistry.TryGetValue(sourceId, out var registered);
+        var mapped = ZWaveCommandClassMapper.TryMap(envelope, registered);
+        if (mapped is null)
+        {
+            _logger.Log(
+                _unmappedCommandClassesWarned.TryAdd((envelope.NodeId, envelope.CommandClass), 0) ? LogLevel.Warning : LogLevel.Debug,
+                "[ZWave:{InstanceId}] unmapped command class {CC} ({CCName}) for node {NodeId}, surfacing as RawValueChange",
+                _instanceId, envelope.CommandClass, envelope.CommandClassName, envelope.NodeId);
+
+            var rawJson = JsonSerializer.Serialize(
+                new ZwaveRawValueChange(envelope.CommandClassName, envelope.Property, envelope.PropertyKey, envelope.Value),
+                ZWavePluginJson.Default.ZwaveRawValueChange);
+            await _hostServices.DeviceEvents.DeviceStateChangedAsync(BuildSourceId(envelope.NodeId), rawJson, CancellationToken.None);
+            return;
+        }
+
+        var mergedState = _reportedState.GetOrAdd(sourceId, static _ => new ConcurrentDictionary<string, object?>(StringComparer.Ordinal));
+        mergedState[mapped.FeatureKey] = mapped.Value;
+        var stateJson = JsonSerializer.Serialize(mergedState, ZWavePluginJson.Default.IDictionaryStringObject);
+
+        if (_deviceRegistry.TryGetValue(sourceId, out var discovered))
+        {
+            var canonical = ZWaveStateParser.Parse(
+                discovered, id: Guid.Empty, sourceId: sourceId,
+                friendlyName: discovered.FriendlyName, rawPayload: stateJson, online: true, lastUpdateUtc: null);
+
+            if (canonical is not null)
+            {
+                await _hostServices.DeviceEvents.DeviceStateChangedAsync(sourceId, canonical, stateJson, CancellationToken.None);
+                return;
+            }
+        }
+
+        await _hostServices.DeviceEvents.DeviceStateChangedAsync(sourceId, stateJson, CancellationToken.None);
+    }
+
+    private async Task ProcessCentralSceneEventAsync(ZwaveValueUpdateEnvelope envelope, string rawPayload)
+    {
+        var (eventType, payload) = ZWaveCommandClassMapper.MapZWaveCentralSceneToEvent(envelope.PropertyKey, envelope.Value);
+
+        DateTimeOffset? observedAt = envelope.Timestamp == default ? null : envelope.Timestamp;
+
+        var @event = new Reeve.Contracts.DeviceEventOccurredEvent(
+            DeviceId: Guid.Empty,
+            EventType: eventType,
+            Payload: payload,
+            OccurredAtUtc: envelope.Timestamp == default ? DateTimeOffset.UtcNow : envelope.Timestamp);
+
+        await _hostServices.DeviceEvents.DeviceEventOccurredAsync(BuildSourceId(envelope.NodeId), @event, rawPayload: rawPayload, observedAtUtc: observedAt, cancellationToken: CancellationToken.None);
+    }
+
+    private async Task ProcessDiscoveryAsync(ZwaveDiscoveryEnvelope envelope)
+    {
+        var typed = ApplyDiscovery(envelope);
+        if (AbsorbedByRedescribe(envelope.NodeId, typed)) return;
+
+        await _hostServices.DeviceEvents.DeviceDiscoveredAsync(typed, CancellationToken.None);
+    }
+
+    private async Task ProcessNodeRemovedAsync(int nodeId)
+    {
+        _knownNodes.TryRemove(nodeId, out _);
+        var sourceId = BuildSourceId(nodeId);
+        _deviceRegistry.TryRemove(sourceId, out _);
+        _reportedState.TryRemove(sourceId, out _);
+        await _hostServices.DeviceEvents.DeviceAvailabilityChangedAsync(sourceId, online: false, CancellationToken.None);
+    }
+
+    private TypedDiscoveredDevice ApplyDiscovery(ZwaveDiscoveryEnvelope envelope)
+    {
+        _knownNodes[envelope.NodeId] = envelope;
+        var sourceId = BuildSourceId(envelope.NodeId);
+        var typed = ClassifyNodeSnapshot(envelope);
+        PruneReportedState(sourceId, typed);
+        SeedReportedState(sourceId, envelope, typed);
+        _deviceRegistry[sourceId] = typed;
+        return typed;
+    }
+
+    private string BuildSourceId(int nodeId) => $"{_adapterInstanceId}:{nodeId}";
+
+    private TypedDiscoveredDevice ClassifyNodeSnapshot(ZwaveDiscoveryEnvelope envelope)
+    {
+        var sourceId = BuildSourceId(envelope.NodeId);
+        return ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
+            sourceId, BuildFriendlyName(envelope), envelope.Values ?? Array.Empty<ZwaveNodeValueDescriptor>());
+    }
+
+    private RedescribeResult DescribeCurrent(ZwaveDiscoveryEnvelope envelope, string sourceId)
+    {
+        var typed = ClassifyNodeSnapshot(envelope);
+        PruneReportedState(sourceId, typed);
+        SeedReportedState(sourceId, envelope, typed);
+        _deviceRegistry[sourceId] = typed;
+        return new RedescribeResult.Described([typed], [], []);
+    }
+
+    private void SeedReportedState(string sourceId, ZwaveDiscoveryEnvelope snapshot, TypedDiscoveredDevice typed)
+    {
+        if (typed is not DiscoveredSwitchDevice) return;
+        var state = _reportedState.GetOrAdd(sourceId, static _ => new ConcurrentDictionary<string, object?>(StringComparer.Ordinal));
+        foreach (var value in snapshot.Values ?? Array.Empty<ZwaveNodeValueDescriptor>())
+        {
+            if (IsMultiEndpointSwitch(typed) && value.CommandClass == ZWaveCommandClassMapper.CommandClassIds.SwitchBinary
+                && value.Endpoint is null or 0)
+            {
+                continue;
+            }
+
+            var update = new ZwaveValueUpdateEnvelope(snapshot.AdapterInstanceId, snapshot.NodeId,
+                value.CommandClassName, value.CommandClass, value.Endpoint, value.Property, value.PropertyKey,
+                value.CurrentValue, value.Unit, snapshot.Timestamp, 0, value.PropertyKeyName);
+            var mapped = ZWaveCommandClassMapper.TryMap(update, typed);
+            if (mapped is not null) state.TryAdd(mapped.FeatureKey, mapped.Value);
+        }
+    }
+
+    private bool IsMultiEndpointSwitch(string sourceId) =>
+        _deviceRegistry.TryGetValue(sourceId, out var typed) && IsMultiEndpointSwitch(typed);
+
+    private static bool IsMultiEndpointSwitch(TypedDiscoveredDevice typed) =>
+        typed is DiscoveredSwitchDevice switches && switches.Channels.Any(channel => channel.SourceId is not null);
+
+    private void PruneReportedState(string sourceId, TypedDiscoveredDevice current)
+    {
+        if (!_reportedState.TryGetValue(sourceId, out var state)) return;
+        if (_deviceRegistry.TryGetValue(sourceId, out var previous) && previous.GetType() != current.GetType())
+        {
+            _reportedState.TryRemove(sourceId, out _);
+            return;
+        }
+
+        if (current is not DiscoveredSwitchDevice switches) return;
+        var keys = switches.Channels.Select(channel => channel.StateKey).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in state.Keys.Where(key => key.StartsWith("state_ep", StringComparison.Ordinal) || key == "state")
+                     .Where(key => !keys.Contains(key)))
+        {
+            state.TryRemove(key, out _);
+        }
+    }
+
+    private static string BuildFriendlyName(ZwaveDiscoveryEnvelope env)
+    {
+        if (!string.IsNullOrWhiteSpace(env.Label)) return env.Label!;
+        if (!string.IsNullOrWhiteSpace(env.Manufacturer)) return $"{env.Manufacturer} Node {env.NodeId}";
+        return $"Z-Wave Node {env.NodeId}";
+    }
+
+    private bool TryParseSourceId(string sourceId, out int nodeId)
+    {
+        nodeId = 0;
+        if (string.IsNullOrEmpty(sourceId)) return false;
+        var idx = sourceId.IndexOf(':');
+        if (idx < 0) return int.TryParse(sourceId, NumberStyles.Integer, CultureInfo.InvariantCulture, out nodeId);
+        var sub = sourceId[(idx + 1)..];
+        return int.TryParse(sub, NumberStyles.Integer, CultureInfo.InvariantCulture, out nodeId);
+    }
+
+    private static object? UnboxJson(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.Number => el.TryGetInt64(out var l) ? l : el.GetDouble(),
+        JsonValueKind.String => el.GetString(),
+        JsonValueKind.Null => null,
+        _ => el.ToString()
+    };
+}

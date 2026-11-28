@@ -1,0 +1,548 @@
+{
+  "type": "result",
+  "success": true,
+  "messageId": "2",
+  "result": {
+    "state": {
+      "driver": {
+        "logConfig": {
+          "enabled": true,
+          "level": "info",
+          "logToFile": false,
+          "maxFiles": 7,
+          "filename": "/opt/zwave-js-server/zwavejs_%DATE%.log",
+          "forceConsole": false
+        },
+        "statisticsEnabled": false
+      },
+      "controller": {
+        "type": 7,
+        "homeId": 3735928559,
+        "ownNodeId": 1,
+        "isUsingHomeIdFromOtherNetwork": false,
+        "isSISPresent": true,
+        "wasRealPrimary": true,
+        "manufacturerId": 634,
+        "productType": 1,
+        "productId": 13,
+        "supportedFunctionTypes": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          19,
+          20,
+          21,
+          65,
+          66,
+          74,
+          75,
+          77,
+          80,
+          81,
+          94,
+          96
+        ],
+        "sucNodeId": 1,
+        "supportsTimers": false,
+        "statistics": {
+          "messagesTX": 120,
+          "messagesRX": 330,
+          "messagesDroppedRX": 0,
+          "NAK": 0,
+          "CAN": 0,
+          "timeoutACK": 0,
+          "timeoutResponse": 0,
+          "timeoutCallback": 0,
+          "messagesDroppedTX": 0
+        },
+        "inclusionState": 0,
+        "sdkVersion": "7.21.3",
+        "firmwareVersion": "7.21.3",
+        "isPrimary": true,
+        "isSUC": true,
+        "nodeType": 0,
+        "rfRegion": 0,
+        "status": 0,
+        "isRebuildingRoutes": false,
+        "supportsLongRange": false
+      },
+      "nodes": [
+        {
+          "nodeId": 1,
+          "index": 0,
+          "status": 4,
+          "ready": true,
+          "isListening": true,
+          "isRouting": false,
+          "isSecure": false,
+          "manufacturerId": 634,
+          "productId": 13,
+          "productType": 1,
+          "firmwareVersion": "7.21.3",
+          "deviceConfig": {
+            "filename": "/opt/zwave-js-server/node_modules/@zwave-js/config/config/devices/0x027a/zst10_700.json",
+            "isEmbedded": true,
+            "manufacturer": "Zooz",
+            "manufacturerId": 634,
+            "label": "ZST10-700",
+            "description": "700 Series USB Controller",
+            "devices": [
+              {
+                "productType": 1,
+                "productId": 13
+              }
+            ],
+            "firmwareVersion": {
+              "min": "0.0",
+              "max": "255.255"
+            },
+            "preferred": false,
+            "associations": {},
+            "paramInformation": {}
+          },
+          "label": "ZST10-700",
+          "interviewAttempts": 0,
+          "endpoints": [
+            {
+              "nodeId": 1,
+              "index": 0,
+              "deviceClass": {
+                "basic": {
+                  "key": 2,
+                  "label": "Static Controller"
+                },
+                "generic": {
+                  "key": 2,
+                  "label": "Static Controller"
+                },
+                "specific": {
+                  "key": 1,
+                  "label": "PC Controller"
+                },
+                "mandatorySupportedCCs": [],
+                "mandatoryControlledCCs": []
+              },
+              "commandClasses": []
+            }
+          ],
+          "values": [],
+          "isFrequentListening": false,
+          "maxDataRate": 100000,
+          "supportedDataRates": [
+            40000,
+            100000
+          ],
+          "protocolVersion": 3,
+          "supportsBeaming": true,
+          "supportsSecurity": false,
+          "nodeType": 0,
+          "deviceClass": {
+            "basic": {
+              "key": 2,
+              "label": "Static Controller"
+            },
+            "generic": {
+              "key": 2,
+              "label": "Static Controller"
+            },
+            "specific": {
+              "key": 1,
+              "label": "PC Controller"
+            },
+            "mandatorySupportedCCs": [],
+            "mandatoryControlledCCs": []
+          },
+          "interviewStage": "Complete",
+          "deviceDatabaseUrl": "https://devices.zwave-js.io/?jumpTo=0x027a:0x0001:0x000d:7.21.3",
+          "statistics": {
+            "commandsTX": 0,
+            "commandsRX": 0,
+            "commandsDroppedRX": 0,
+            "commandsDroppedTX": 0,
+            "timeoutResponse": 0
+          },
+          "highestSecurityClass": 7,
+          "isControllerNode": true,
+          "keepAwake": false,
+          "protocol": 0
+        },
+        {
+          "nodeId": 5,
+          "index": 0,
+          "installerIcon": 3079,
+          "userIcon": 3079,
+          "status": 1,
+          "ready": true,
+          "isListening": false,
+          "isRouting": true,
+          "isSecure": false,
+          "manufacturerId": 134,
+          "productId": 100,
+          "productType": 2,
+          "firmwareVersion": "1.13",
+          "zwavePlusVersion": 1,
+          "name": "Node 2",
+          "location": "Room",
+          "deviceConfig": {
+            "filename": "/opt/zwave-js-server/node_modules/@zwave-js/config/config/devices/0x0086/zw100.json",
+            "isEmbedded": true,
+            "manufacturer": "AEON Labs",
+            "manufacturerId": 134,
+            "label": "ZW100",
+            "description": "MultiSensor 6",
+            "devices": [
+              {
+                "productType": 2,
+                "productId": 100
+              },
+              {
+                "productType": 258,
+                "productId": 100
+              }
+            ],
+            "firmwareVersion": {
+              "min": "0.0",
+              "max": "255.255"
+            },
+            "preferred": false,
+            "associations": {},
+            "paramInformation": {}
+          },
+          "label": "ZW100",
+          "interviewAttempts": 1,
+          "endpoints": [
+            {
+              "nodeId": 5,
+              "index": 0,
+              "installerIcon": 3079,
+              "userIcon": 3079,
+              "deviceClass": {
+                "basic": {
+                  "key": 4,
+                  "label": "Routing End Node"
+                },
+                "generic": {
+                  "key": 33,
+                  "label": "Multilevel Sensor"
+                },
+                "specific": {
+                  "key": 1,
+                  "label": "Routing Multilevel Sensor"
+                },
+                "mandatorySupportedCCs": [],
+                "mandatoryControlledCCs": []
+              },
+              "commandClasses": [
+                {
+                  "id": 94,
+                  "name": "Z-Wave Plus Info",
+                  "version": 2,
+                  "isSecure": false
+                },
+                {
+                  "id": 49,
+                  "name": "Multilevel Sensor",
+                  "version": 11,
+                  "isSecure": false
+                },
+                {
+                  "id": 113,
+                  "name": "Notification",
+                  "version": 8,
+                  "isSecure": false
+                },
+                {
+                  "id": 128,
+                  "name": "Battery",
+                  "version": 1,
+                  "isSecure": false
+                },
+                {
+                  "id": 112,
+                  "name": "Configuration",
+                  "version": 1,
+                  "isSecure": false
+                },
+                {
+                  "id": 114,
+                  "name": "Manufacturer Specific",
+                  "version": 2,
+                  "isSecure": false
+                },
+                {
+                  "id": 134,
+                  "name": "Version",
+                  "version": 2,
+                  "isSecure": false
+                },
+                {
+                  "id": 132,
+                  "name": "Wake Up",
+                  "version": 2,
+                  "isSecure": false
+                }
+              ]
+            }
+          ],
+          "values": [
+            {
+              "endpoint": 0,
+              "commandClass": 49,
+              "commandClassName": "Multilevel Sensor",
+              "property": "Air temperature",
+              "propertyName": "Air temperature",
+              "ccVersion": 11,
+              "metadata": {
+                "type": "number",
+                "readable": true,
+                "writeable": false,
+                "label": "Air temperature",
+                "stateful": true,
+                "secret": false,
+                "ccSpecific": {
+                  "sensorType": 1,
+                  "scale": 0
+                },
+                "unit": "°C"
+              },
+              "value": 21.4
+            },
+            {
+              "endpoint": 0,
+              "commandClass": 49,
+              "commandClassName": "Multilevel Sensor",
+              "property": "Humidity",
+              "propertyName": "Humidity",
+              "ccVersion": 11,
+              "metadata": {
+                "type": "number",
+                "readable": true,
+                "writeable": false,
+                "label": "Humidity",
+                "stateful": true,
+                "secret": false,
+                "ccSpecific": {
+                  "sensorType": 5,
+                  "scale": 0
+                },
+                "unit": "%"
+              },
+              "value": 48
+            },
+            {
+              "endpoint": 0,
+              "commandClass": 49,
+              "commandClassName": "Multilevel Sensor",
+              "property": "Illuminance",
+              "propertyName": "Illuminance",
+              "ccVersion": 11,
+              "metadata": {
+                "type": "number",
+                "readable": true,
+                "writeable": false,
+                "label": "Illuminance",
+                "stateful": true,
+                "secret": false,
+                "ccSpecific": {
+                  "sensorType": 3,
+                  "scale": 1
+                },
+                "unit": "Lux"
+              },
+              "value": 112
+            },
+            {
+              "endpoint": 0,
+              "commandClass": 113,
+              "commandClassName": "Notification",
+              "property": "Home Security",
+              "propertyKey": "Motion sensor status",
+              "propertyName": "Home Security",
+              "propertyKeyName": "Motion sensor status",
+              "ccVersion": 8,
+              "metadata": {
+                "type": "number",
+                "readable": true,
+                "writeable": false,
+                "label": "Motion sensor status",
+                "stateful": true,
+                "secret": false,
+                "ccSpecific": {
+                  "notificationType": 7
+                },
+                "min": 0,
+                "max": 255,
+                "states": {
+                  "0": "idle",
+                  "8": "Motion detection"
+                }
+              },
+              "value": 0
+            },
+            {
+              "endpoint": 0,
+              "commandClass": 128,
+              "commandClassName": "Battery",
+              "property": "level",
+              "propertyName": "level",
+              "ccVersion": 1,
+              "metadata": {
+                "type": "number",
+                "readable": true,
+                "writeable": false,
+                "label": "Battery level",
+                "stateful": true,
+                "secret": false,
+                "min": 0,
+                "max": 100,
+                "unit": "%"
+              },
+              "value": 100
+            },
+            {
+              "endpoint": 0,
+              "commandClass": 112,
+              "commandClassName": "Configuration",
+              "property": 3,
+              "propertyName": "Motion Sensor Reset Timeout",
+              "ccVersion": 1,
+              "metadata": {
+                "type": "number",
+                "readable": true,
+                "writeable": true,
+                "description": "Time after which the motion sensor reports idle",
+                "label": "Motion Sensor Reset Timeout",
+                "default": 240,
+                "min": 10,
+                "max": 3600,
+                "unit": "seconds",
+                "valueSize": 2,
+                "format": 0,
+                "allowManualEntry": true,
+                "isFromConfig": true
+              },
+              "value": 240
+            },
+            {
+              "endpoint": 0,
+              "commandClass": 114,
+              "commandClassName": "Manufacturer Specific",
+              "property": "manufacturerId",
+              "propertyName": "manufacturerId",
+              "ccVersion": 2,
+              "metadata": {
+                "type": "number",
+                "readable": true,
+                "writeable": false,
+                "label": "Manufacturer ID",
+                "stateful": true,
+                "secret": false,
+                "min": 0,
+                "max": 65535
+              },
+              "value": 134
+            },
+            {
+              "endpoint": 0,
+              "commandClass": 134,
+              "commandClassName": "Version",
+              "property": "firmwareVersions",
+              "propertyName": "firmwareVersions",
+              "ccVersion": 2,
+              "metadata": {
+                "type": "string[]",
+                "readable": true,
+                "writeable": false,
+                "label": "Z-Wave chip firmware versions",
+                "stateful": true,
+                "secret": false
+              },
+              "value": [
+                "1.13"
+              ]
+            },
+            {
+              "endpoint": 0,
+              "commandClass": 132,
+              "commandClassName": "Wake Up",
+              "property": "wakeUpInterval",
+              "propertyName": "wakeUpInterval",
+              "ccVersion": 2,
+              "metadata": {
+                "type": "number",
+                "readable": true,
+                "writeable": true,
+                "label": "Wake Up interval",
+                "stateful": true,
+                "secret": false,
+                "min": 240,
+                "max": 86400,
+                "steps": 60,
+                "default": 3600
+              },
+              "value": 3600
+            }
+          ],
+          "isFrequentListening": false,
+          "maxDataRate": 100000,
+          "supportedDataRates": [
+            40000,
+            100000
+          ],
+          "protocolVersion": 3,
+          "supportsBeaming": true,
+          "supportsSecurity": false,
+          "nodeType": 1,
+          "zwavePlusNodeType": 0,
+          "zwavePlusRoleType": 6,
+          "deviceClass": {
+            "basic": {
+              "key": 4,
+              "label": "Routing End Node"
+            },
+            "generic": {
+              "key": 33,
+              "label": "Multilevel Sensor"
+            },
+            "specific": {
+              "key": 1,
+              "label": "Routing Multilevel Sensor"
+            },
+            "mandatorySupportedCCs": [],
+            "mandatoryControlledCCs": []
+          },
+          "interviewStage": "Complete",
+          "deviceDatabaseUrl": "https://devices.zwave-js.io/?jumpTo=0x0086:0x0002:0x0064:1.13",
+          "statistics": {
+            "commandsTX": 42,
+            "commandsRX": 317,
+            "commandsDroppedRX": 0,
+            "commandsDroppedTX": 0,
+            "timeoutResponse": 1,
+            "rtt": 31.4,
+            "rssi": -67,
+            "lwr": {
+              "protocolDataRate": 3,
+              "repeaters": [],
+              "rssi": -67,
+              "repeaterRSSI": []
+            },
+            "lastSeen": "2026-11-19T09:12:44.123Z"
+          },
+          "highestSecurityClass": -1,
+          "isControllerNode": false,
+          "keepAwake": false,
+          "lastSeen": "2026-11-19T09:12:44.123Z",
+          "protocol": 0
+        }
+      ]
+    }
+  }
+}

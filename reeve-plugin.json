@@ -1,0 +1,173 @@
+{
+  "pluginTypeId": "zwave",
+  "displayName": "Z-Wave (zwave-js)",
+  "description": "Pair and control Z-Wave devices from Reeve with a USB Z-Wave controller.",
+  "version": "REPLACED_BY_CI",
+  "dllAssetName": "Reeve.Plugins.ZWave.dll",
+  "sha256": "REPLACED_BY_CI",
+  "capabilities": [
+    "input"
+  ],
+  "minBackendVersion": "1.0.0",
+  "permissions": [
+    {
+      "code": "workloads.deploy",
+      "required": true
+    },
+    {
+      "code": "workloads.command",
+      "required": true
+    }
+  ],
+  "deployment": {
+    "schemaVersion": 1,
+    "workloads": [
+      {
+        "id": "zwave-adapter",
+        "displayName": "Z-Wave adapter",
+        "image": {
+          "ref": "ghcr.io/reeve-iot/reeve-plugin-z-wave/zwave-adapter",
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "platforms": [
+            "linux/amd64",
+            "linux/arm64"
+          ]
+        },
+        "kind": "single-node",
+        "resources": {
+          "requests": {
+            "cpu": "50m",
+            "memory": "128Mi"
+          },
+          "limits": {
+            "memory": "256Mi"
+          }
+        },
+        "privileges": {
+          "runAsRoot": true,
+          "devices": [
+            {
+              "parameter": "serialPort"
+            }
+          ]
+        },
+        "volumes": [
+          {
+            "id": "cache",
+            "mountPath": "/var/lib/zwave-js",
+            "size": "512Mi",
+            "criticality": "recoverable",
+            "description": "zwave-js node cache. Losing it makes the adapter re-interview every node.",
+            "accessMode": "rwo"
+          }
+        ],
+        "health": {
+          "mode": "adapter-session",
+          "heartbeatSeconds": 30
+        },
+        "extensions": {
+          "reeve": {
+            "protocol": {
+              "version": "1",
+              "minSupported": "1"
+            }
+          }
+        },
+        "hostRequirements": [
+          {
+            "kind": "udev-serial",
+            "description": "Z-Wave controller at a stable /dev/serial/by-id path"
+          }
+        ],
+        "env": [
+          {
+            "name": "REEVE_GATEWAY_URL",
+            "from": "bootstrap:gatewayUrl"
+          },
+          {
+            "name": "REEVE_WORKLOAD_TOKEN",
+            "from": "bootstrap:workloadToken"
+          },
+          {
+            "name": "REEVE_INSTANCE_ID",
+            "from": "bootstrap:instanceId"
+          },
+          {
+            "name": "REEVE_SPEC_HASH",
+            "from": "bootstrap:specHash"
+          },
+          {
+            "name": "ZWave__SerialPort",
+            "from": "parameter:serialPort"
+          },
+          {
+            "name": "ZWave__NetworkKeyS0",
+            "from": "parameter:s0Legacy"
+          },
+          {
+            "name": "ZWave__NetworkKeyS2Unauthenticated",
+            "from": "parameter:s2Unauthenticated"
+          },
+          {
+            "name": "ZWave__NetworkKeyS2Authenticated",
+            "from": "parameter:s2Authenticated"
+          },
+          {
+            "name": "ZWave__NetworkKeyS2AccessControl",
+            "from": "parameter:s2AccessControl"
+          }
+        ],
+        "parameters": [
+          {
+            "name": "nodeSelector",
+            "type": "nodeSelector",
+            "displayName": "Z-Wave node",
+            "description": "Node that holds the Z-Wave USB controller, as key=value (for example reeve-iot.dev/has-zwave-radio=true or kubernetes.io/hostname=worker02). The adapter mounts the serial device, so it must run on that node.",
+            "required": false,
+            "default": "reeve-iot.dev/has-zwave-radio=true"
+          },
+          {
+            "name": "serialPort",
+            "type": "devicePath",
+            "displayName": "Serial port",
+            "description": "Path to the Z-Wave controller (USB stick).",
+            "required": true,
+            "hint": "e.g. /dev/serial/by-id/usb-Zooz_800..."
+          },
+          {
+            "name": "s0Legacy",
+            "type": "password",
+            "displayName": "S0 network key",
+            "description": "32 hexadecimal characters. Secure inclusion needs all four keys.",
+            "required": false,
+            "section": "Security keys"
+          },
+          {
+            "name": "s2Unauthenticated",
+            "type": "password",
+            "displayName": "S2 Unauthenticated key",
+            "description": "32 hexadecimal characters. Secure inclusion needs all four keys.",
+            "required": false,
+            "section": "Security keys"
+          },
+          {
+            "name": "s2Authenticated",
+            "type": "password",
+            "displayName": "S2 Authenticated key",
+            "description": "32 hexadecimal characters. Secure inclusion needs all four keys.",
+            "required": false,
+            "section": "Security keys"
+          },
+          {
+            "name": "s2AccessControl",
+            "type": "password",
+            "displayName": "S2 Access Control key",
+            "description": "32 hexadecimal characters. Secure inclusion needs all four keys.",
+            "required": false,
+            "section": "Security keys"
+          }
+        ]
+      }
+    ]
+  }
+}
