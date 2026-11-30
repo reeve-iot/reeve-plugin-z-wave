@@ -1,6 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
-using FluentAssertions;
+using AwesomeAssertions;
 using Reeve.Contracts;
 using Reeve.PluginAbstractions;
 using Reeve.PluginAuthoring.TestKit;

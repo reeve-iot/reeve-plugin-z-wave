@@ -1,6 +1,6 @@
 using System.Text;
 using System.Text.Json;
-using FluentAssertions;
+using AwesomeAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Reeve.Adapters.Protocol;
@@ -190,7 +190,7 @@ public sealed class SessionScenario : IAsyncLifetime
 
     public string NodeAddedInSessionZeroExternalId => $"{InstanceId}:{NodeInSessionZero}";
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var options = Options.Create(new ZWaveAdapterOptions
         {
@@ -265,7 +265,7 @@ public sealed class SessionScenario : IAsyncLifetime
             HasData(1, SessionDataKinds.Discovered) && HasData(1, SessionDataKinds.State));
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         try
         {

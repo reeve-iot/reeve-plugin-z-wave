@@ -1,5 +1,5 @@
 using System.Text.Json;
-using FluentAssertions;
+using AwesomeAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Reeve.Adapters.Protocol;
@@ -23,7 +23,7 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
     private CancellationTokenSource _cts = null!;
     private Task _clientLoop = null!;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var options = Options.Create(new ZWaveAdapterOptions
         {
@@ -63,7 +63,7 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         await _gateway.WaitForSnapshotAsync(1, _cts.Token);
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _cts.Cancel();
         try { await _clientLoop; } catch { }
