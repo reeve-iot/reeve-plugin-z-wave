@@ -2,7 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Reeve.Adapters.Protocol.Session.Client;
-using FluentAssertions;
+using AwesomeAssertions;
 using Xunit;
 
 namespace Reeve.Adapters.ZWave.Tests;

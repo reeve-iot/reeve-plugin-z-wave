@@ -1,5 +1,5 @@
 using System.Text.RegularExpressions;
-using FluentAssertions;
+using AwesomeAssertions;
 using Xunit;
 
 namespace Reeve.Adapters.ZWave.Tests;
@@ -34,7 +34,7 @@ public sealed class ZwaveJsServerStartInfoTests
         var psi = ZwaveJsServerProcess.BuildStartInfo(Options(withKeys), "node");
 
         var options = psi.ArgumentList.Where(a => a.StartsWith("--", StringComparison.Ordinal)).Select(a => a[2..]);
-        options.Should().OnlyContain(o => OptionsTheBundledServerAccepts.Contains(o),
+        options.Should().NotBeEmpty().And.OnlyContain(o => OptionsTheBundledServerAccepts.Contains(o),
             "zwave-js-server exits at start on any option it does not know");
         psi.ArgumentList.Skip(1).First().Should().Be("/dev/ttyUSB0");
     }

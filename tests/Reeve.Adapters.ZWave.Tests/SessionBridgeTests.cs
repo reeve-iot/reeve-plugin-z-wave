@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
-using FluentAssertions;
+using AwesomeAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Reeve.Adapters.Protocol;
@@ -25,7 +25,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
     private CancellationTokenSource _cts = null!;
     private Task _clientLoop = null!;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var options = Options.Create(_adapterOptions);
         _bridge = new SessionBridge(
@@ -57,7 +57,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         await _gateway.WaitForSnapshotAsync(1, _cts.Token);
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _cts.Cancel();
         try { await _clientLoop; } catch { }
@@ -818,7 +818,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
 
         _ws.DisconnectCalls.Should().BeGreaterThanOrEqualTo(1, "a session that failed after connect must be torn down");
         _ws.IsConnected.Should().BeFalse();
-        _gateway.Healths().Should().OnlyContain(h => h.Status != AdapterStatus.Online,
+        _gateway.Healths().Should().NotBeEmpty().And.OnlyContain(h => h.Status != AdapterStatus.Online,
             "health must not say Online while the zwave-js session is broken");
     }
 

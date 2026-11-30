@@ -1,4 +1,4 @@
-using FluentAssertions;
+using AwesomeAssertions;
 using Reeve.Adapters.ZWave.Contracts;
 using Reeve.PluginAbstractions;
 using Reeve.Plugins.ZWave;
