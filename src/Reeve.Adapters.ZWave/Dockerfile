@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM mcr.microsoft.com/dotnet/sdk:11.0 AS dotnet-build
+FROM mcr.microsoft.com/dotnet/sdk:11.0@sha256:2794448a07118a6eaf00f29ab5d2bf44928517ce5ff86505a63a69230374f599 AS dotnet-build
 WORKDIR /src
 
 COPY nuget.config Directory.Build.props Directory.Build.targets ./
@@ -12,9 +12,9 @@ COPY src/Reeve.Adapters.ZWave.Contracts/ src/Reeve.Adapters.ZWave.Contracts/
 WORKDIR /src/src/Reeve.Adapters.ZWave
 RUN dotnet publish "Reeve.Adapters.ZWave.csproj" -c Release -o /app/publish /p:UseAppHost=false
 
-FROM --platform=linux/amd64 node:26.13-alpine3.24 AS node-licence
+FROM --platform=linux/amd64 node:26.13-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS node-licence
 
-FROM node:26.13-alpine3.24 AS node-bundle
+FROM node:26.13-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS node-bundle
 WORKDIR /opt/zwave-js-server
 
 COPY src/Reeve.Adapters.ZWave/package.json src/Reeve.Adapters.ZWave/package-lock.json ./
@@ -31,7 +31,7 @@ RUN node /tmp/third-party-notices/npm-notices.mjs /opt/zwave-js-server \
 COPY --from=node-licence /usr/local/LICENSE /usr/local/LICENSE
 RUN node /tmp/third-party-notices/node-licences.mjs /usr/local/LICENSE /usr/local/share/licenses/node-bundled
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0-alpine3.24 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0-alpine3.24@sha256:d39b72ad1534fa0faf52b488bffb0762df7ba269d120f0338713d4dda2a41bf5 AS runtime
 
 LABEL org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/reeve-iot/reeve-plugin-z-wave"

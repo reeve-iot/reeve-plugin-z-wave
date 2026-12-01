@@ -81,6 +81,44 @@ public sealed class ZwaveJsServerStartInfoTests
     }
 
     [Fact]
+    public void The_gateway_credential_and_the_adapters_own_key_variables_are_not_inherited()
+    {
+        var environment = new Dictionary<string, string?>
+        {
+            ["REEVE_WORKLOAD_TOKEN"] = "token",
+            ["reeve_workload_token"] = "token",
+            ["ZWave__NetworkKeyS0"] = SentinelKey,
+            ["ZWAVE__NETWORKKEYS2AUTHENTICATED"] = SentinelKey,
+            ["ZWave:NetworkKeyS2AccessControl"] = SentinelKey,
+            ["ZWave__SerialPort"] = "/dev/ttyUSB0",
+            ["REEVE_GATEWAY_URL"] = "wss://gateway",
+            ["PATH"] = "/usr/bin",
+        };
+
+        ZwaveJsServerProcess.RemoveInheritedSecrets(environment);
+
+        environment.Keys.Should().BeEquivalentTo("ZWave__SerialPort", "REEVE_GATEWAY_URL", "PATH");
+    }
+
+    [Fact]
+    public void The_start_info_drops_inherited_key_variables_and_keeps_the_servers_own()
+    {
+        var inherited = ZwaveJsServerProcess.NetworkKeyVariablePrefix + "StartInfoTest" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(inherited, SentinelKey);
+        try
+        {
+            var psi = ZwaveJsServerProcess.BuildStartInfo(Options(withKeys: true), "node");
+
+            psi.Environment.Should().NotContainKey(inherited);
+            psi.Environment.Should().ContainKey("S0_LEGACY_KEY");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(inherited, null);
+        }
+    }
+
+    [Fact]
     public void Without_keys_the_server_runs_without_a_config_file()
     {
         var psi = ZwaveJsServerProcess.BuildStartInfo(Options(withKeys: false), "node");

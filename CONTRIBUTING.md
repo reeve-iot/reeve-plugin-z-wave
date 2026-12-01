@@ -91,7 +91,9 @@ Some changes need extra care:
   classification arms, the order of substring matches and the shared power and energy keys. A change to them needs a
   test that shows the new behaviour.
 
-Renovate keeps NuGet and npm packages, the Dockerfile base images and GitHub Actions up to date.
+Renovate keeps NuGet and npm packages, the Dockerfile base images and GitHub Actions up to date. The base images are
+pinned by digest (`tag@sha256:...`) and the actions by commit SHA with the version as a comment; keep both pins when
+you edit them by hand, and give the two Node stages the same digest.
 
 ## Releasing
 

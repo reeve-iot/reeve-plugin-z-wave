@@ -34,4 +34,13 @@ First release, built against the Reeve 1.0.0 SDK. It needs Reeve 1.0.0 or later.
 - A cache volume (`/var/lib/zwave-js`) for the zwave-js network cache.
 - Third-party notices for the NuGet, npm, Node.js and Alpine packages in the adapter image.
 
+### Security
+
+- `zwave-js-server` no longer inherits the workload token or the adapter's own network key variables from the
+  adapter's environment. It still gets the keys, under its own variable names, when all four are configured.
+- The adapter image's npm bundle moves `cross-spawn`, `minimatch` and `moment` to fixed releases
+  (GHSA-ghv9-86vm-4v8m, GHSA-g3hv-75wg-m249, GHSA-4p3w-j4w9-5jqw).
+- The adapter image's base images are pinned by digest and the workflows' actions by commit, and Renovate keeps both
+  pins current.
+
 [1.0.0]: https://github.com/reeve-iot/reeve-plugin-z-wave/releases/tag/v1.0.0
