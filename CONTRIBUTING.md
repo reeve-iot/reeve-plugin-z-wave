@@ -84,6 +84,9 @@ also builds the adapter image for `linux/amd64` and `linux/arm64` without pushin
 Some changes need extra care:
 
 - Network keys travel by environment variable only. Never log them, put them in a payload or write them to a file.
+- Values zwave-js marks `secret` never leave the adapter. Live value events carry no metadata, so they are filtered by
+  `ZWaveSecretCommandClasses`; when you move `zwave-js`, check its generated CC values for `secret: true` and add any
+  new command class there.
 - Every Z-Wave wire type lives in `src/Reeve.Adapters.ZWave.Contracts`. Records are read positionally and enums by
   value, and a plugin and an adapter of different versions talk to each other while an upgrade rolls out, so append new
   members and never insert or reorder them. Add new messages there, not to `Reeve.Adapters.Protocol`.
@@ -91,7 +94,9 @@ Some changes need extra care:
   classification arms, the order of substring matches and the shared power and energy keys. A change to them needs a
   test that shows the new behaviour.
 
-Renovate keeps NuGet and npm packages, the Dockerfile base images and GitHub Actions up to date.
+Renovate keeps NuGet and npm packages, the Dockerfile base images and GitHub Actions up to date. The base images are
+pinned by digest (`tag@sha256:...`) and the actions by commit SHA with the version as a comment; keep both pins when
+you edit them by hand, and give the two Node stages the same digest.
 
 ## Releasing
 

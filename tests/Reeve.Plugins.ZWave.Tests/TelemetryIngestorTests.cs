@@ -258,6 +258,20 @@ public sealed class TelemetryIngestorTests
             "a JsonElement-valued Metadata entry (wire shape) must reconstruct the same typed device");
     }
 
+    [Theory]
+    [InlineData(0x63, "User Code", "userCode")]
+    [InlineData(0x83, "User Credential", "credential")]
+    public async Task Lock_codes_from_an_older_adapter_never_reach_device_state(int cc, string ccName, string property)
+    {
+        var (plugin, sink, _) = CreatePlugin();
+
+        await ((IAdapterTelemetryIngestor)plugin).IngestDeviceStateAsync(
+            StateFrame(nodeId: 12, cc: cc, ccName: ccName, property: property, propertyKey: "1", value: "1234"),
+            CancellationToken.None);
+
+        sink.RawStates.Should().BeEmpty("a lock's codes are physical-access secrets");
+    }
+
     [Fact]
     public async Task An_unmapped_command_class_is_warned_about_once_per_node()
     {

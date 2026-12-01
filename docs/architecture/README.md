@@ -72,7 +72,8 @@ are never cached in the snapshot, or they would repeat on every reconnect. Value
 are dropped. Discovery frames and the snapshot carry only the command classes the plugin maps: Binary Switch (0x25),
 Multilevel Switch (0x26), Binary Sensor (0x30), Multilevel Sensor (0x31), Meter (0x32), Color Switch (0x33), Thermostat
 Mode (0x40), Thermostat Setpoint (0x43), Central Scene (0x5B), Door Lock (0x62), Notification (0x71) and Battery
-(0x80). Live value updates of every class still flow.
+(0x80). Live value updates of every other class still flow, except User Code (0x63), User Credential (0x83) and any
+value zwave-js marks secret: a lock's codes and credentials never leave the adapter, and the plugin drops them too.
 
 The workload session has no node-removal frame. When a node is excluded, the adapter drops it from the snapshot and
 sends one state frame whose telemetry is only `nodeRemoved: true`. The plugin forgets the node and marks its device

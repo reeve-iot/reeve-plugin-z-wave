@@ -380,6 +380,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
     {
         var envelope = JsonSerializer.Deserialize(payload, ZWavePluginJson.Default.ZwaveValueUpdateEnvelope);
         if (envelope is null) return;
+        if (ZWaveSecretCommandClasses.Ids.Contains(envelope.CommandClass)) return;
 
         var sourceId = BuildSourceId(envelope.NodeId);
         if (IsMultiEndpointSwitch(sourceId) && envelope.CommandClass == ZWaveCommandClassMapper.CommandClassIds.SwitchBinary

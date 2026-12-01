@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Diagnostics;
 using System.Net.Sockets;
 using Microsoft.Extensions.Options;
+using Reeve.Adapters.Protocol.Session.Client;
 
 namespace Reeve.Adapters.ZWave;
 
@@ -101,6 +102,8 @@ internal sealed class ZwaveJsServerProcess : IZwaveJsServerProcess
             CreateNoWindow = true
         };
 
+        RemoveInheritedSecrets(psi.Environment);
+
         psi.ArgumentList.Add(options.ZwaveJsServerEntryPoint);
         psi.ArgumentList.Add(options.SerialPort);
         psi.ArgumentList.Add("--port");
@@ -122,6 +125,25 @@ internal sealed class ZwaveJsServerProcess : IZwaveJsServerProcess
 
         return psi;
     }
+
+    internal const string NetworkKeyVariablePrefix = "ZWave__NetworkKey";
+
+    // The child inherits the adapter's whole environment. zwave-js-server needs neither the gateway credential nor the
+    // adapter's own copies of the network keys (it gets the keys under its own names below), so they are left out of
+    // its environment, where its logs, crash reports or a dependency could pick them up. This is not isolation: the
+    // child runs as the adapter's user and can still read the adapter's environment through /proc.
+    internal static void RemoveInheritedSecrets(IDictionary<string, string?> environment)
+    {
+        foreach (var name in environment.Keys.Where(IsInheritedSecret).ToList())
+        {
+            environment.Remove(name);
+        }
+    }
+
+    private static bool IsInheritedSecret(string name) =>
+        string.Equals(name, WorkloadSessionOptions.EnvVars.WorkloadToken, StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith(NetworkKeyVariablePrefix, StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("ZWave:NetworkKey", StringComparison.OrdinalIgnoreCase);
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
