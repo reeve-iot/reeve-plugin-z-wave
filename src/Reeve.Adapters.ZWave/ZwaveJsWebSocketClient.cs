@@ -418,6 +418,7 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
                 if (v is JsonObject vo)
                 {
                     var metadata = vo["metadata"] as JsonObject;
+                    if (IsSecretValue(vo, metadata)) continue;
                     values.Add(new NodeValueInfo(
                         CommandClass: vo["commandClass"]?.GetValue<int>() ?? 0,
                         CommandClassName: vo["commandClassName"]?.GetValue<string>() ?? "Unknown",
@@ -444,6 +445,13 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
             DeviceClass: ((nodeObj["deviceClass"] as JsonObject)?["generic"] as JsonObject)?["label"]?.GetValue<string>(),
             Values: values);
     }
+
+    // zwave-js marks user codes, admin codes and credentials secret in their metadata; the command class check also
+    // covers a value whose metadata did not come along.
+    private static bool IsSecretValue(JsonObject value, JsonObject? metadata) =>
+        (value["commandClass"] is JsonValue commandClass && commandClass.TryGetValue<int>(out var id)
+            && Reeve.Adapters.ZWave.Contracts.ZWaveSecretCommandClasses.Ids.Contains(id))
+        || (metadata?["secret"] is JsonValue secret && secret.TryGetValue<bool>(out var isSecret) && isSecret);
 
     private static string? ReadHexId(JsonNode? node) =>
         node is JsonValue v && v.TryGetValue<int>(out var id)

@@ -739,6 +739,11 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
 
     private Task OnNodeValueUpdatedAsync(NodeValueUpdatedEvent evt)
     {
+        if (ZWaveSecretCommandClasses.Ids.Contains(evt.Args.CommandClass))
+        {
+            return Task.CompletedTask;
+        }
+
         if (evt.IsMomentary && evt.Args.CommandClass != CentralSceneCommandClass)
         {
             return Task.CompletedTask;
@@ -936,7 +941,8 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         var fresh = new Dictionary<string, NodeValueInfo>();
         foreach (var v in node.Values ?? [])
         {
-            if (v.Value is null || v.CommandClass == CentralSceneCommandClass) continue;
+            if (v.Value is null || v.CommandClass == CentralSceneCommandClass
+                || ZWaveSecretCommandClasses.Ids.Contains(v.CommandClass)) continue;
             fresh[prefix + BuildValueId(v.CommandClass, v.Property, v.PropertyKey, v.Endpoint)] = v;
         }
 

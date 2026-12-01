@@ -34,6 +34,9 @@ for `zwave-js-server` holds no key. The adapter never generates, logs or sends a
 learns only whether the keys are configured. The adapter keeps a one-way hash of the keys, never the keys, to notice a
 change.
 
+A door lock's user codes, admin code and credentials (User Code and User Credential command classes) stay in the
+adapter: it does not publish them to Reeve, so they never become device state.
+
 Anyone who holds the keys and can hear your network can read the traffic of securely included devices. Store the keys
 in Reeve's secret handling or a secret provider, and do not commit them. Changing a key orphans every securely
 included node, which must then be included again.

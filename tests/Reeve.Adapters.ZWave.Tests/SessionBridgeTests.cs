@@ -310,6 +310,24 @@ public sealed class SessionBridgeTests : IAsyncLifetime
             () => _gateway.States().Any(s => s.ExternalId == $"{InstanceId}:6" && ValueText(s) == "true"), _cts.Token);
     }
 
+    [Theory]
+    [InlineData(0x63, "User Code", "userCode")]
+    [InlineData(0x63, "User Code", "adminCode")]
+    [InlineData(0x83, "User Credential", "credential")]
+    public async Task Lock_codes_and_credentials_are_never_published_or_cached(int cc, string ccName, string property)
+    {
+        await _ws.RaiseNodeAddedAsync(SeedNode(5, SeedValue(cc, property, "1234"), SeedValue(0x80, "level", 90)));
+        await _ws.RaiseValueUpdatedAsync(ValueUpdate(5, cc, ccName, property, "1", "4321"));
+        await _ws.RaiseValueUpdatedAsync(ValueUpdate(5, 0x80, "Battery", "level", null, 80));
+
+        await _gateway.WaitUntilAsync(
+            () => _gateway.States().Any(s => s.ExternalId == $"{InstanceId}:5" && ValueText(s) == "80"), _cts.Token);
+        _gateway.States().Should().NotContain(s => GetInt(s.Telemetry["commandClass"]) == cc,
+            because: "a lock's codes are physical-access secrets and must not reach device state on the host");
+        var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
+        snapshot.States.Should().NotContain(s => GetInt(s.Telemetry["commandClass"]) == cc);
+    }
+
     [Fact]
     public async Task Seed_NeverCachesAMomentaryEvent()
     {

@@ -20,6 +20,24 @@ public sealed class ZwaveJsWebSocketClientTests
         Assert.True(value.Writeable);
     }
 
+    [Fact]
+    public async Task Node_added_drops_secret_values()
+    {
+        var client = new ZwaveJsWebSocketClient(NullLogger<ZwaveJsWebSocketClient>.Instance, new ZWaveMetrics());
+        NodeAddedEvent? added = null;
+        client.NodeAdded += evt => { added = evt; return Task.CompletedTask; };
+        const string message = """{"type":"event","event":{"event":"node added","nodeId":14,"node":{"nodeId":14,"values":[""" +
+            """{"commandClass":99,"commandClassName":"User Code","property":"userCode","propertyKey":1,"value":"1234","metadata":{"secret":true}},""" +
+            """{"commandClass":131,"commandClassName":"User Credential","property":"credential","value":"5678"},""" +
+            """{"commandClass":200,"commandClassName":"Future","property":"pin","value":"9999","metadata":{"secret":true}},""" +
+            """{"commandClass":128,"commandClassName":"Battery","property":"level","value":90,"metadata":{"secret":false}}]}}}""";
+
+        await client.DispatchMessageForTestAsync(message);
+
+        var value = Assert.Single(Assert.IsType<NodeInfo>(added!.Node).Values!);
+        Assert.Equal(128, value.CommandClass);
+    }
+
     [Theory]
     [InlineData("interview completed")]
     [InlineData("interview failed")]

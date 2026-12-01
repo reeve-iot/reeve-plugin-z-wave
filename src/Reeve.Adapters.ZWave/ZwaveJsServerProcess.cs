@@ -129,8 +129,9 @@ internal sealed class ZwaveJsServerProcess : IZwaveJsServerProcess
     internal const string NetworkKeyVariablePrefix = "ZWave__NetworkKey";
 
     // The child inherits the adapter's whole environment. zwave-js-server needs neither the gateway credential nor the
-    // adapter's own copies of the network keys (it gets the keys under its own names below), so they are kept out of a
-    // process that parses traffic from every Z-Wave device in range.
+    // adapter's own copies of the network keys (it gets the keys under its own names below), so they are left out of
+    // its environment, where its logs, crash reports or a dependency could pick them up. This is not isolation: the
+    // child runs as the adapter's user and can still read the adapter's environment through /proc.
     internal static void RemoveInheritedSecrets(IDictionary<string, string?> environment)
     {
         foreach (var name in environment.Keys.Where(IsInheritedSecret).ToList())

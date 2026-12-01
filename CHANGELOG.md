@@ -36,11 +36,16 @@ First release, built against the Reeve 1.0.0 SDK. It needs Reeve 1.0.0 or later.
 
 ### Security
 
+- Door lock user codes, admin codes and User Credential values (command classes 0x63 and 0x83, and any value
+  zwave-js marks secret) no longer leave the adapter. Before, every reported or interviewed code was published to
+  Reeve as raw device state and republished on each reconnect. The plugin also drops these values if an older adapter
+  sends them.
 - `zwave-js-server` no longer inherits the workload token or the adapter's own network key variables from the
-  adapter's environment. It still gets the keys, under its own variable names, when all four are configured.
+  adapter's environment, so its logs and crash reports cannot pick them up. It still gets the keys, under its own
+  variable names, when all four are configured. It runs as the same user as the adapter, so this is not isolation.
 - The adapter image's npm bundle moves `cross-spawn`, `minimatch` and `moment` to fixed releases
   (GHSA-ghv9-86vm-4v8m, GHSA-g3hv-75wg-m249, GHSA-4p3w-j4w9-5jqw).
-- The adapter image's base images are pinned by digest and the workflows' actions by commit, and Renovate keeps both
+- The adapter image's base images and its Dockerfile frontend are pinned by digest and the workflows' actions by commit, and Renovate keeps both
   pins current.
 
 [1.0.0]: https://github.com/reeve-iot/reeve-plugin-z-wave/releases/tag/v1.0.0
