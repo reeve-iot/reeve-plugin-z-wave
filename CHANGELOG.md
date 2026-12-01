@@ -6,7 +6,8 @@ under one `vX.Y.Z` tag.
 
 ## [1.0.0] - Unreleased
 
-First release, built against the Reeve 1.0.0 SDK. It needs Reeve 1.0.0 or later.
+First release, built against the Reeve 1.1.0 SDK. It needs Reeve 1.1.0 or later, and its release is signed over the
+whole build (`reeve-build-v1`), which a Reeve 1.1.0 host requires of a multi-file build.
 
 ### Added
 
