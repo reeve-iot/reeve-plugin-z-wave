@@ -9,7 +9,7 @@ dotnet build ReevePluginZWave.slnx -c Release
 ```
 
 Every project targets `net11.0`, so the plugin loads only into a Reeve host on .NET 11. The Reeve SDK version is set
-once, as `ReeveSdkVersion` in `Directory.Build.props`, and the TestKit's as `ReeveTestKitVersion`.
+once, as `ReeveSdkVersion` in `Directory.Build.props`; the TestKit is released with the SDK and uses the same version.
 
 The plugin, the adapter and the contracts build with the trim and AOT analyzers, and their warnings fail the build.
 Serialize JSON through the assembly's source-generated context (`ZWavePluginJson`, `ZWaveAdapterJson` or
@@ -22,7 +22,7 @@ Serialize JSON through the assembly's source-generated context (`ZWavePluginJson
 `<EnableDynamicLoading>true</EnableDynamicLoading>` on the plugin project: without it the build emits no `.deps.json`,
 and Reeve cannot resolve the plugin's dependencies.
 
-A host refuses a plugin built against a newer SDK than its own. When you move `ReeveSdkVersion`, set `minBackendVersion`
+A host refuses a plugin built against a newer SDK than its own. When you move `ReeveSdkVersion`, set `minSdkVersion`
 in `reeve-plugin.json` and `PLUGINDEV_VERSION` in `.github/workflows/ci.yml` and `release.yml` to the same version, and
 release again. Renovate leaves the `Reeve.*` packages and the .NET major version to you.
 
@@ -53,7 +53,7 @@ reproduce, and a new Alpine package needs `tools/third-party-notices/alpine-lice
 provides and writes the release manifest and layer:
 
 ```bash
-dotnet tool install Reeve.PluginDev --version 1.1.0 --tool-path .reeve-tools
+dotnet tool install Reeve.PluginDev --version 1.9.0 --tool-path .reeve-tools
 .reeve-tools/reeve-plugindev pack --project src/Reeve.Plugins.ZWave/Reeve.Plugins.ZWave.csproj \
   --manifest reeve-plugin.json --out pack-out --version 0.0.0-dev --unsigned
 ```
@@ -108,11 +108,11 @@ The Release workflow (`.github/workflows/release.yml`) runs on that tag:
 
 1. It runs CI.
 2. At the same time it builds the adapter image without a cache, natively for `linux/amd64` on `ubuntu-latest` and for
-   `linux/arm64` on `ubuntu-24.04-arm`. It checks that the `REEVE_PLUGIN_SIGNING_KEY` secret is the Reeve publisher key.
+   `linux/arm64` on `ubuntu-24.04-arm`. It checks that the `REEVE_PLUGIN_SIGNING_KEY` secret is the Reeve publisher key (ML-DSA-65).
    When both images are built and the key is right, it writes the OCI image index that lists both images, stamps the
    index digest into a copy of `reeve-plugin.json`, and packs the plugin with `reeve-plugindev pack`, signed under the
    `reeve` signer label. It then checks that the packed manifest carries the version, the signer, the digest, a
-   signature on every build and the `minBackendVersion` floor.
+   signature on every build and the `minSdkVersion` floor.
 3. It extracts the `## [X.Y.Z]` section of `CHANGELOG.md` and fails when its heading has no date or the section is
    empty.
 4. When CI, the build and the notes have all passed, it pushes both images by digest, then that exact index as
@@ -122,7 +122,7 @@ The Release workflow (`.github/workflows/release.yml`) runs on that tag:
    stops when the image version already holds a different digest.
 5. It creates the GitHub Release, with the `CHANGELOG.md` section as its notes.
 
-The signing secret must hold the Reeve publisher key in PEM form; the workflow compares its public half with the
+The signing secret must hold the Reeve publisher ML-DSA-65 key in PEM form; the workflow compares its public half with the
 publisher's. The plugin and the image always share a version. A published version is never replaced: to correct a
 bad release, publish the next version. Packages that ghcr.io creates on a first push are private, so on the first
 release make both packages public in the organisation's package settings. The two per-architecture images appear

@@ -6,8 +6,8 @@ under one `vX.Y.Z` tag.
 
 ## [1.0.0] - Unreleased
 
-First release, built against the Reeve 1.1.0 SDK. It needs Reeve 1.1.0 or later, and its release is signed over the
-whole build (`reeve-build-v1`), which a Reeve 1.1.0 host requires of a multi-file build.
+First release, built against the Reeve 1.9.0 SDK. The manifest declares `minSdkVersion` 1.9.0, so it needs a Reeve host
+that provides SDK 1.9.0 or a later 1.x, and its release is signed with the ML-DSA-65 Reeve publisher key.
 
 ### Added
 
