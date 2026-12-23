@@ -25,7 +25,7 @@ No suite needs Docker, a controller or a backend. CONTRIBUTING.md covers the ima
 
 Every .NET package comes from nuget.org with an explicit version. One `ReeveSdkVersion` in `Directory.Build.props`
 covers the Reeve packages, and a host refuses a plugin built against a newer SDK than its own. Moving the pin also moves
-`minBackendVersion` and the `Reeve.PluginDev` version, as [CONTRIBUTING.md](CONTRIBUTING.md#names-and-versions)
+`minSdkVersion` and the `Reeve.PluginDev` version, as [CONTRIBUTING.md](CONTRIBUTING.md#names-and-versions)
 describes.
 
 ## Rules to read before changing code

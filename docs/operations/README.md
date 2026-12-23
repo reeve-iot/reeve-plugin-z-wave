@@ -4,7 +4,7 @@ How to install, configure, upgrade and monitor the Z-Wave integration.
 
 ## Requirements
 
-- Reeve 1.1.0 or later. The plugin's floor is the `minBackendVersion` in `reeve-plugin.json`. The plugin needs the
+- A Reeve host that provides SDK 1.13.0 or a later 1.x. The plugin's floor is the `minSdkVersion` in `reeve-plugin.json`. The plugin needs the
   permissions `workloads.deploy` and `workloads.command`, both required.
 - A Z-Wave USB controller that zwave-js supports, attached to a `linux/amd64` or `linux/arm64` node, and visible there
   as a serial device. Prefer a stable `/dev/serial/by-id/...` path over `/dev/ttyUSB0`. The controller's firmware is not part
@@ -178,7 +178,7 @@ which suits a controller that cannot move.
 Install the new plugin version. Reeve replaces the plugin and redeploys the adapter at the image digest stamped into
 that release. The plugin and the adapter always come from the same `vX.Y.Z` release. The cache volume carries over.
 
-Install a version whose `minBackendVersion` your Reeve satisfies. Changing the network keys is not an upgrade step, it
+Install a version whose `minSdkVersion` your Reeve satisfies. Changing the network keys is not an upgrade step, it
 means including every secure node again (see [Changing the keys](#changing-the-keys)).
 
 ## Health and metrics

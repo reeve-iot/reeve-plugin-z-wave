@@ -20,7 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Reeve.Plugins.ZWave\Reeve.Plugins.ZWave.csproj" />
     <PackageReference Include="Reeve.Contracts" Version="$(ReeveSdkVersion)" />
-    <PackageReference Include="Reeve.PluginAuthoring.TestKit" Version="$(ReeveTestKitVersion)" />
+    <PackageReference Include="Reeve.PluginAuthoring.TestKit" Version="$(ReeveSdkVersion)" />
   </ItemGroup>
 
 </Project>
