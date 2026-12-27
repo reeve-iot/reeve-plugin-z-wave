@@ -110,7 +110,7 @@ public sealed class AvailabilityTests : IDisposable
 
     [Theory]
     [InlineData(true, "Z-Wave node 7 is dead*")]
-    [InlineData(false, "Z-Wave node 7 is not ready*")]
+    [InlineData(false, "Z-Wave node 7 is not ready or has left the network*")]
     public async Task A_command_to_a_node_that_was_not_described_names_the_reason(bool dead, string message)
     {
         if (dead) await ReportAsync("workload:7", new() { [ZWaveStateTelemetryKeys.NodeReachable] = false });
@@ -119,4 +119,28 @@ public sealed class AvailabilityTests : IDisposable
         await FluentActions.Awaiting(() => _plugin.SendDeviceCommandAsync("home:7", command, CancellationToken.None))
             .Should().ThrowAsync<KeyNotFoundException>().WithMessage(message);
     }
+
+    [Fact]
+    public async Task A_command_to_a_dead_node_that_left_the_network_does_not_call_it_dead()
+    {
+        await ReportAsync("workload:7", new() { [ZWaveStateTelemetryKeys.NodeReachable] = false });
+        await ReportAsync("workload:7", new() { [ZWaveStateTelemetryKeys.NodeRemoved] = true });
+        var command = DeviceCommand.Single(DeviceType.Switch, DeviceCommandValue.Toggle("switch.channels[1].isOn", true));
+
+        await FluentActions.Awaiting(() => _plugin.SendDeviceCommandAsync("home:7", command, CancellationToken.None))
+            .Should().ThrowAsync<KeyNotFoundException>().WithMessage("*has left the network*");
+    }
+
+    [Fact]
+    public async Task The_diagnostics_count_the_dead_nodes_that_were_not_described()
+    {
+        await ReportAsync("workload:7", new() { [ZWaveStateTelemetryKeys.NodeReachable] = false });
+        (await UndescribedDeadNodesAsync()).Should().Be(1);
+
+        await ReportAsync("workload:7", new() { [ZWaveStateTelemetryKeys.NodeReachable] = true });
+        (await UndescribedDeadNodesAsync()).Should().Be(0);
+    }
+
+    private async Task<object?> UndescribedDeadNodesAsync() =>
+        (await _plugin.CollectAsync(CancellationToken.None))["undescribedDeadNodeCount"];
 }

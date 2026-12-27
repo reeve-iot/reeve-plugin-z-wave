@@ -178,9 +178,17 @@ A command that times out, or whose connection is lost before the answer, may hav
 says so.
 
 A node that zwave-js marks as dead is unavailable in Reeve until it answers again. It stays the device it was, also when
-the adapter restarts meanwhile. When the controller is lost, every
-device becomes unavailable until the adapter has it back. zwave-js itself needs about 10 seconds to give up on a lost
-controller, and about 10 more until the health names the cause. A battery device that sleeps stays available.
+the adapter restarts meanwhile. The adapter then logs a warning that names the node, because it cannot describe the node
+until it answers. When the controller is lost, every device becomes unavailable until the adapter has it back. zwave-js
+itself needs about 10 seconds to give up on a lost controller, and about 10 more until the health names the cause. A
+battery device that sleeps stays available.
+
+## Stopping the adapter
+
+The adapter normally stops within a few seconds: it ends an open inclusion and lets zwave-js write its cache. When
+zwave-js no longer responds, that takes up to 5 seconds for the inclusion and 3 more before zwave-js is killed. Give the
+container a grace period of at least 10 seconds, the default of `docker stop`. If the container is killed earlier, an
+interview that has just finished can be lost, and the controller can stay in inclusion.
 
 ## Cache volume
 
@@ -212,7 +220,8 @@ Inside the container, `GET /healthz` and `GET /readyz` on port 8081 return 200 `
 healthy and its WebSocket is connected, and 503 otherwise.
 
 The plugin's health follows the controller. Its diagnostics report `adapterOnline`, `controllerReady`, `adapterInstanceId`,
-`knownNodeCount` and `commandFacadeGranted`.
+`knownNodeCount`, `undescribedDeadNodeCount` and `commandFacadeGranted`. `undescribedDeadNodeCount` counts the dead nodes
+that the adapter could not describe since the plugin started; the adapter log names them.
 
 | Health | Meaning |
 |---|---|

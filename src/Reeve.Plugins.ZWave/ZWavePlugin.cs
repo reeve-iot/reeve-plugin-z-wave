@@ -111,7 +111,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
         {
             throw new KeyNotFoundException(_deadNodes.ContainsKey(nodeId)
                 ? $"Z-Wave node {nodeId} is dead: it has not answered since zwave-js started. The command was not sent."
-                : $"Z-Wave node {nodeId} is not ready: the adapter has not described it yet. The command was not sent.");
+                : $"Z-Wave node {nodeId} is not ready or has left the network: the adapter does not describe it. The command was not sent.");
         }
 
         var wirePayload = ZWaveCommandTranslator.Translate(command, discovered);
@@ -408,6 +408,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
             ["controllerReady"] = _controller?.Ready,
             ["adapterInstanceId"] = _adapterInstanceId,
             ["knownNodeCount"] = _deviceRegistry.Count,
+            ["undescribedDeadNodeCount"] = _deadNodes.Keys.Count(nodeId => !_deviceRegistry.ContainsKey(BuildSourceId(nodeId))),
             ["commandFacadeGranted"] = _commandSender is not null
         };
         return Task.FromResult(data);

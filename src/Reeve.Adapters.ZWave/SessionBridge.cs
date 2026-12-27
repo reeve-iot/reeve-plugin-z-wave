@@ -900,6 +900,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             if (node.IsDead)
             {
                 _deadNodes[node.NodeId] = 0;
+                WarnAboutUndescribedNode(node.NodeId);
                 _client?.PublishAsync(BuildReachabilityState(node.NodeId, reachable: false));
             }
             else
@@ -961,8 +962,18 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
     {
         if (reachable) _deadNodes.TryRemove(nodeId, out _);
         else _deadNodes[nodeId] = 0;
+        if (!reachable) WarnAboutUndescribedNode(nodeId);
         if (_knownNodes.ContainsKey(nodeId) || _nodesAwaitingContact.ContainsKey(nodeId)) _client?.PublishAsync(BuildReachabilityState(nodeId, reachable));
         return Task.CompletedTask;
+    }
+
+    private void WarnAboutUndescribedNode(int nodeId)
+    {
+        if (_knownNodes.ContainsKey(nodeId) || !_nodesAwaitingContact.ContainsKey(nodeId)) return;
+
+        _logger.LogWarning(
+            "Z-Wave node {NodeId} is dead: it has not answered since zwave-js started. Reeve gets its description when it answers, and a device that Reeve does not know yet appears only then",
+            nodeId);
     }
 
     private DeviceStateMessage BuildReachabilityState(int nodeId, bool reachable) =>
