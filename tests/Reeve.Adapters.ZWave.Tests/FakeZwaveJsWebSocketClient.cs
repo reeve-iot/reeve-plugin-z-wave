@@ -121,4 +121,6 @@ internal sealed class FakeHealthSource : IZwaveJsHealthSource
     public bool IsCrashLooping { get; set; }
     public string? LastError { get; set; }
     public long RestartCount { get; set; }
+    public event Action? Changed;
+    public void RaiseChanged() => Changed?.Invoke();
 }

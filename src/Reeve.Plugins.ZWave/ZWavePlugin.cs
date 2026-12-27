@@ -29,7 +29,6 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, object?>> _reportedState = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(int NodeId, int CommandClass), byte> _unmappedCommandClassesWarned = new();
 
-    private volatile bool _adapterOnline;
     private volatile ControllerReport? _controller;
 
     public ZWavePlugin(Guid instanceId, IReadOnlyDictionary<string, string> config, IPluginHostServices hostServices)
@@ -55,11 +54,13 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
     public string AdapterInstanceId => _adapterInstanceId;
 
-    public bool AdapterOnline => _adapterOnline;
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        StartWatchingSession();
+        return Task.CompletedTask;
+    }
 
-    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken cancellationToken) => StopWatchingSessionAsync();
 
     public Task TriggerResyncAsync(CancellationToken cancellationToken)
     {
@@ -143,11 +144,11 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
             PayloadJson: JsonSerializer.Serialize(envelope, ZWavePluginJson.Default.ZwaveCommandEnvelope));
 
         var result = await _commandSender.SendAdapterCommandAndAwaitAsync(AdapterWorkloadId, command, AdapterReplyTimeout, cancellationToken);
-        _adapterOnline = result.Outcome is WorkloadCommandAwaitOutcome.Completed or WorkloadCommandAwaitOutcome.Timeout;
+        RecordSession(result.Outcome);
 
         if (result.Outcome == WorkloadCommandAwaitOutcome.Timeout || result.Response is { ErrorCode: ZwaveErrorCodes.CommandTimedOut })
         {
-            throw new TimeoutException(result.Response?.ErrorMessage ?? DescribeAwaitOutcome(result.Outcome));
+            throw new TimeoutException(result.Response is { } response ? DescribeRefusal(response) : DescribeAwaitOutcome(result.Outcome));
         }
         if (result.Outcome != WorkloadCommandAwaitOutcome.Completed || result.Response is null)
         {
@@ -155,7 +156,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
         }
         if (!result.Response.Success)
         {
-            throw new InvalidOperationException(result.Response.ErrorMessage ?? $"The Z-Wave adapter refused the command ({result.Response.ErrorCode}).");
+            throw new InvalidOperationException(DescribeRefusal(result.Response));
         }
     }
 
@@ -365,11 +366,20 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
     public PluginHealthReport GetHealth()
     {
-        var (status, message) = (_commandSender, _controller) switch
+        if (_commandSender is null)
         {
-            (null, _) => (PluginHealthStatus.Degraded, "workloads.command facade not granted; cannot command the Z-Wave sidecar."),
-            (_, null) => (PluginHealthStatus.Unknown, "Waiting for the Z-Wave adapter to report its controller."),
-            (_, { Ready: false } controller) => (PluginHealthStatus.Unhealthy, $"The Z-Wave controller is not available. {controller.Error}"),
+            return new PluginHealthReport(PluginHealthStatus.Degraded,
+                "workloads.command facade not granted; cannot command the Z-Wave sidecar.", DateTimeOffset.UtcNow);
+        }
+
+        var (status, message) = (Session: _session, Controller: _controller) switch
+        {
+            { Session: WorkloadSessionOwnership.NoSession or WorkloadSessionOwnership.NoTarget } =>
+                (PluginHealthStatus.Unknown, "The Z-Wave adapter is not connected to Reeve, so the state of its controller is not known."),
+            { Session: WorkloadSessionOwnership.Remote } =>
+                (PluginHealthStatus.Unknown, "Another backend replica holds the session of the Z-Wave adapter and reports its controller."),
+            { Controller: null } => (PluginHealthStatus.Unknown, "Waiting for the Z-Wave adapter to report its controller."),
+            { Controller: { Ready: false } controller } => (PluginHealthStatus.Unhealthy, $"The Z-Wave controller is not available. {controller.Error}"),
             _ => (PluginHealthStatus.Healthy, "The Z-Wave controller is connected."),
         };
         return new PluginHealthReport(status, message, DateTimeOffset.UtcNow);
@@ -380,6 +390,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
     private async Task ProcessControllerReportAsync(ControllerReport report)
     {
         _controller = report;
+        _session = WorkloadSessionOwnership.Local;
         if (report.Ready) return;
 
         foreach (var sourceId in _deviceRegistry.Keys)
@@ -392,7 +403,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
     {
         IReadOnlyDictionary<string, object?> data = new Dictionary<string, object?>
         {
-            ["adapterOnline"] = _adapterOnline,
+            ["adapterOnline"] = _session is WorkloadSessionOwnership.Local or WorkloadSessionOwnership.Remote,
             ["controllerReady"] = _controller?.Ready,
             ["adapterInstanceId"] = _adapterInstanceId,
             ["knownNodeCount"] = _deviceRegistry.Count,
@@ -401,7 +412,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
         return Task.FromResult(data);
     }
 
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public async ValueTask DisposeAsync() => await StopWatchingSessionAsync();
 
     private async Task ProcessValueUpdateAsync(string payload)
     {

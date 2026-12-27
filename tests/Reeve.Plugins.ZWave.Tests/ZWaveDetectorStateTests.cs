@@ -56,6 +56,28 @@ public sealed class ZWaveDetectorStateTests : IDisposable
         state.Should().BeEquivalentTo(new { SmokeDetected = true, AlarmState = AlarmStateTokens.Critical });
     }
 
+    [Theory]
+    [InlineData("Dust in device status", 8, true)]
+    [InlineData("Alarm status", 3, null)]
+    public async Task A_fault_or_a_test_on_another_endpoint_is_a_warning(string variable, int code, bool? fault)
+    {
+        var state = await StateAfterEndpointReportsAsync<SmokeCoDetectorDevice>(
+            (1, "Smoke Alarm", "Sensor status", 0), (1, "Smoke Alarm", variable, 0), (2, "Smoke Alarm", variable, code));
+
+        state.AlarmState.Should().Be(AlarmStateTokens.Warning);
+        if (fault is not null) state.FaultDetected.Should().Be(fault);
+    }
+
+    [Fact]
+    public async Task An_alarm_status_on_another_endpoint_is_a_number()
+    {
+        var state = await StateAfterEndpointReportsAsync<SmokeCoDetectorDevice>(
+            (1, "Smoke Alarm", "Alarm status", 0), (2, "Smoke Alarm", "Alarm status", 3));
+
+        state.UnmappedProperties!.Single().Should().Match<CanonicalUnmappedProperty>(property =>
+            property.ValueType == UnmappedPropertyValueType.Number && property.CurrentValue == "3");
+    }
+
     [Fact]
     public async Task An_idle_maintenance_report_does_not_clear_a_detection()
     {

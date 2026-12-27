@@ -61,6 +61,7 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         static Task NoDelay(TimeSpan _, CancellationToken __) => Task.CompletedTask;
         _client = new WorkloadSessionClient(sessionOptions, _gateway, _bridge, observer: null, delay: NoDelay, heartbeatDelay: NoDelay);
         _bridge.AttachClientForTest(_client);
+        _bridge.SetDiscoveryReadyForTest();
 
         _cts = new CancellationTokenSource();
         _clientLoop = Task.Run(() => _client.RunAsync(_cts.Token));
@@ -221,6 +222,29 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         await loop;
 
         _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion");
+    }
+
+    [Fact]
+    public async Task A_begin_during_a_reconnect_is_refused_so_the_clean_up_cannot_end_the_new_inclusion()
+    {
+        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
+        _ws.IsConnected = false;
+        await _ws.RaiseDisconnectedAsync("closed");
+        AdapterCommandResponse? early = null;
+        _ws.OnStartListening = async () => early = await HandleAsync(
+            new ZwaveControlCommand(InstanceId, Guid.NewGuid(), "begin_inclusion", null, "Default", FlowId: "flow-2"));
+
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        var loop = _bridge.RunAdapterLoopAsync(stopping.Token);
+        await _gateway.WaitUntilAsync(() => _gateway.Healths().Any(health => health.Status == AdapterStatus.Online), _cts.Token);
+        var next = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
+        await stopping.CancelAsync();
+        await loop;
+
+        early!.ErrorCode.Should().Be(ZwaveErrorCodes.ZwaveJsServerNotReady);
+        next.Success.Should().BeTrue();
+        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion", "begin_inclusion");
+        (await StatusAsync("flow-2")).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
     }
 
     [Fact]

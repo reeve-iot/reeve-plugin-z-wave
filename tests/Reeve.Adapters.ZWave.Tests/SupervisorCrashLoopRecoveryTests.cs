@@ -61,9 +61,13 @@ public sealed class SupervisorCrashLoopRecoveryTests
             Options.Create(options), factory, new NeverListeningProbe(_changed),
             NullLogger<ZwaveJsServerSupervisor>.Instance, new ZWaveMetrics());
 
+        var announced = new System.Collections.Concurrent.ConcurrentQueue<string?>();
+        supervisor.Changed += () => announced.Enqueue(supervisor.LastError);
+
         await supervisor.StartAsync(CancellationToken.None);
         await WaitUntilAsync(() => factory.Started >= 4);
 
+        announced.Should().NotBeEmpty().And.OnlyContain(cause => cause == "Failed to open the serial port (ZW0100)");
         supervisor.IsCrashLooping.Should().BeTrue("a server that dies before it listens, for example on a serial port it cannot open, failed to start");
         supervisor.IsHealthy.Should().BeFalse();
         supervisor.LastError.Should().Be("Failed to open the serial port (ZW0100)");

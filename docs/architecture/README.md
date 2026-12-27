@@ -104,7 +104,9 @@ node inventory has been replayed. Both are part of the snapshot, after the value
 online. A starting adapter publishes no controller status until it knows one.
 
 The plugin passes `nodeReachable` on as the device's availability. On `controllerReady: false` it marks every device it
-knows unavailable and reports itself `Unhealthy` with the cause.
+knows unavailable and reports itself `Unhealthy` with the cause. An adapter that is gone publishes nothing, so the plugin
+also reads the ownership of the session every 10 seconds. Without a session, or with one on another replica, its health
+is `Unknown`: the host judges a lost session itself, and only the replica that holds it hears the controller.
 
 #### Inclusion
 
@@ -117,7 +119,8 @@ PIN. The adapter keeps one inclusion status (`idle`, `waiting_for_device`, `gran
 `included`, `failed`), answers it to `inclusion_status`, and forwards `grant_security_classes` and
 `validate_dsk_and_enter_pin` only while the controller waits for them (`inclusion_phase_mismatch` otherwise). An aborted
 bootstrap returns to waiting, because zwave-js still adds the node, with low security. A dropped zwave-js session fails
-a running inclusion, and the adapter ends it on the controller when it is connected again.
+a running inclusion, and the adapter ends it on the controller when it is connected again. It
+accepts no `begin_inclusion` until then, or that clean-up would end the new inclusion.
 
 One inclusion runs at a time, owned by the flow id that began it. `begin_inclusion` is refused with
 `inclusion_already_running` while one is open. While an inclusion is open, a poll, grant, PIN or stop carrying another
@@ -244,7 +247,8 @@ milliampere, is an unmapped property with its own unit. Formaldehyde, which Z-Wa
 
 A Reeve device has one field per reading. When several endpoints of a node report the same reading, the field shows the
 lowest endpoint, and each other endpoint is an unmapped property `<reading>_ep<n>` with its own name and unit, for
-example `temperature_ep2`. Smoke, carbon monoxide and gas are the exception: a detection on any endpoint is a detection.
+example `temperature_ep2`. Smoke, carbon monoxide and gas detectors are the exception: a detection, a test, a fault or the
+end of life on any endpoint counts for the device.
 Binary Switch endpoints are [channels](#switch-channels) instead.
 
 ### State

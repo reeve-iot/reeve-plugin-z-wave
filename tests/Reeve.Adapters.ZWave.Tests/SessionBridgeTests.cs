@@ -404,6 +404,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
     [Fact]
     public async Task HandleCommand_Control_BeginInclusion_ForwardsToWsClient()
     {
+        _bridge.SetDiscoveryReadyForTest();
         _ws.NextResult = new ZwaveJsResultEnvelope("m", true, null, null, null);
         var correlationId = Guid.NewGuid();
         var payload = JsonSerializer.Serialize(new ZwaveControlCommand(InstanceId, correlationId, "begin_inclusion", null, "Insecure"));
@@ -1037,6 +1038,48 @@ public sealed class SessionBridgeTests : IAsyncLifetime
 
         response.ErrorCode.Should().Be(ZwaveErrorCodes.ZwaveJsServerNotReady);
         response.ErrorMessage.Should().Contain("Failed to open the serial port (ZW0100)");
+    }
+
+    [Fact]
+    public async Task A_connection_lost_during_a_command_says_the_command_may_have_been_carried_out()
+    {
+        _ws.SetValueCompletion = _ => throw new ZwaveJsProtocolException("WebSocket disconnected: remote_closed", "websocket_disconnected");
+
+        var response = await _gateway.SendCommandAsync(SetValue(57), _cts.Token);
+
+        response.ErrorMessage.Should().Contain("may still have been carried out");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task A_failure_without_a_message_names_its_code(string? message)
+    {
+        _ws.NextResult = new ZwaveJsResultEnvelope("m", false, null, "node_not_found", message);
+
+        var response = await _gateway.SendCommandAsync(SetValue(58), _cts.Token);
+
+        response.ErrorMessage.Should().Contain("node_not_found");
+    }
+
+    [Fact]
+    public async Task A_new_cause_from_the_supervisor_is_reported_at_once()
+    {
+        var bridge = new SessionBridge(NullLogger<SessionBridge>.Instance, Options.Create(_adapterOptions),
+            new FakeZwaveJsWebSocketClient { IsConnected = false }, supervisor: null!, new ZWaveMetrics(), healthSource: _health, timeProvider: new FakeTimeProvider());
+        bridge.AttachClientForTest(_client);
+        _health.IsHealthy = false;
+        using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        var loop = bridge.RunAdapterLoopAsync(loopCts.Token);
+
+        _health.LastError = "Failed to open the serial port (ZW0100)";
+        _health.RaiseChanged();
+
+        await _gateway.WaitUntilAsync(() => ControllerReports().Count > 0, _cts.Token);
+        ControllerReports()[0].Telemetry[ZWaveStateTelemetryKeys.ControllerError].ToString().Should().Contain("ZW0100");
+        await loopCts.CancelAsync();
+        await loop;
     }
 
     private static AdapterCommand SetValue(int nodeId)

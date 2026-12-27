@@ -33,7 +33,7 @@ public sealed partial class ZWavePlugin : IInstanceActionFlowProvider
         var command = new AdapterCommand(ZwaveCommandKinds.Control, correlationId,
             JsonSerializer.Serialize(ToControlCommand(control, correlationId), ZWavePluginJson.Default.ZwaveControlCommand));
         var result = await _commandSender.SendAdapterCommandAndAwaitAsync(AdapterWorkloadId, command, timeout, ct);
-        _adapterOnline = result.Outcome is WorkloadCommandAwaitOutcome.Completed or WorkloadCommandAwaitOutcome.Timeout;
+        RecordSession(result.Outcome);
 
         if (result.Outcome != WorkloadCommandAwaitOutcome.Completed || result.Response is null)
         {
@@ -42,7 +42,7 @@ public sealed partial class ZWavePlugin : IInstanceActionFlowProvider
         if (!result.Response.Success)
         {
             return new InclusionReply(false, result.Response.ErrorCode,
-                result.Response.ErrorMessage ?? "The Z-Wave adapter refused the request.", null);
+                DescribeRefusal(result.Response), null);
         }
 
         var status = string.IsNullOrWhiteSpace(result.Response.PayloadJson)
@@ -59,8 +59,15 @@ public sealed partial class ZWavePlugin : IInstanceActionFlowProvider
     {
         WorkloadCommandAwaitOutcome.NoTarget => "No Z-Wave adapter workload is deployed for this plugin instance.",
         WorkloadCommandAwaitOutcome.NoSession =>
-            "The Z-Wave adapter has no session with Reeve. It is offline or still starting.",
-        WorkloadCommandAwaitOutcome.Timeout => "The Z-Wave adapter did not answer in time.",
-        _ => "The Z-Wave adapter session faulted while delivering the request.",
+            "The Z-Wave adapter has no session with Reeve. It is offline or still starting. If the session ended just now, the command may still have been carried out.",
+        WorkloadCommandAwaitOutcome.Timeout => $"The Z-Wave adapter did not answer in time, {MayHaveHappened}",
+        _ => $"The Z-Wave adapter session faulted while delivering the request, {MayHaveHappened}",
     };
+
+    private const string MayHaveHappened = "so the command may still have been carried out.";
+
+    private static string DescribeRefusal(AdapterCommandResponse response) =>
+        string.IsNullOrWhiteSpace(response.ErrorMessage)
+            ? $"The Z-Wave adapter refused the command ({response.ErrorCode ?? "no error code"})."
+            : response.ErrorMessage;
 }

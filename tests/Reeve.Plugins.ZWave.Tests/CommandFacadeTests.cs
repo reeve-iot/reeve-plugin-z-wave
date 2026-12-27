@@ -78,11 +78,12 @@ public sealed class CommandFacadeTests
     public static TheoryData<WorkloadCommandAwaitResult, Type, string> UndoneCommands => new()
     {
         { WorkloadCommandAwaitResult.NoTarget, typeof(InvalidOperationException), "*No Z-Wave adapter*" },
-        { WorkloadCommandAwaitResult.NoSession, typeof(InvalidOperationException), "*no session with Reeve*" },
-        { WorkloadCommandAwaitResult.SendFailed, typeof(InvalidOperationException), "*faulted*" },
-        { WorkloadCommandAwaitResult.Timeout, typeof(TimeoutException), "*did not answer in time*" },
+        { WorkloadCommandAwaitResult.NoSession, typeof(InvalidOperationException), "*no session with Reeve*may still have been carried out*" },
+        { WorkloadCommandAwaitResult.SendFailed, typeof(InvalidOperationException), "*faulted*may still have been carried out*" },
+        { WorkloadCommandAwaitResult.Timeout, typeof(TimeoutException), "*did not answer in time*may still have been carried out*" },
         { Refused(ZwaveErrorCodes.SetValueFailed, "Node 6 did not take it"), typeof(InvalidOperationException), "Node 6 did not take it" },
         { Refused(ZwaveErrorCodes.ZwaveJsServerNotReady, "The Z-Wave controller is not available."), typeof(InvalidOperationException), "*controller is not available*" },
+        { Refused("node_not_found", " "), typeof(InvalidOperationException), "*node_not_found*" },
         { Refused(ZwaveErrorCodes.CommandTimedOut, "Node 6 did not answer in time."), typeof(TimeoutException), "Node 6 did not answer in time." },
     };
 

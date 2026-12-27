@@ -516,11 +516,13 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         FailPending(reason);
     }
 
+    internal const string DisconnectedErrorCode = "websocket_disconnected";
+
     private void FailPending(string reason)
     {
         foreach (var tcs in _pending.Values)
         {
-            tcs.TrySetException(new ZwaveJsProtocolException($"WebSocket disconnected: {reason}", "websocket_disconnected"));
+            tcs.TrySetException(new ZwaveJsProtocolException($"WebSocket disconnected: {reason}", DisconnectedErrorCode));
         }
         _pending.Clear();
     }

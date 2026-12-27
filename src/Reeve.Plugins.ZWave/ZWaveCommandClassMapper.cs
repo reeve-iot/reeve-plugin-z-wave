@@ -310,8 +310,12 @@ public static class ZWaveCommandClassMapper
             reading.Key,
             $"{ReadingName(reading.Value)} ({reading.Value.EndpointLabel ?? $"endpoint {reading.Value.Endpoint ?? 0}"})",
             IsControllable: false,
-            ValueType: reading.Value.CommandClass is CommandClassIds.Notification or CommandClassIds.BinarySensor ? "boolean" : "number",
+            ValueType: IsFlag(reading.Value) ? "boolean" : "number",
             Unit: reading.Unit));
+
+    private static bool IsFlag(ZwaveNodeValueDescriptor value) =>
+        value.CommandClass == CommandClassIds.BinarySensor
+        || (value.CommandClass == CommandClassIds.Notification && !TypedKeyFor(value)!.EndsWith(ZWaveNotificationValues.AlarmStatusSuffix, StringComparison.Ordinal));
 
     private static string? UnitOf(ZwaveNodeValueDescriptor value) =>
         HasCanonicalUnit(TypedKeyFor(value)!, value.Unit) ? MapDescriptor(value)?.Unit : value.Unit;

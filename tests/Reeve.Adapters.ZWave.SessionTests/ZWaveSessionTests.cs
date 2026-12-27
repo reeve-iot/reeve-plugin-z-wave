@@ -354,6 +354,9 @@ public sealed class SessionScenario : IAsyncLifetime
         public bool IsCrashLooping { get; set; }
         public string? LastError { get; set; }
         public long RestartCount { get; set; }
+#pragma warning disable CS0067
+        public event Action? Changed;
+#pragma warning restore CS0067
     }
 
     private sealed class InertProcessFactory : IZwaveJsServerProcessFactory

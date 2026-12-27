@@ -157,7 +157,9 @@ appear.
    tool that can use the controller while the adapter is stopped, then run the action again. The device appears in Reeve
    once its interview finishes, which can take minutes for a battery device that sleeps.
 
-Only one inclusion runs at a time. Starting a second one while the first is open is refused.
+Only one inclusion runs at a time. Starting a second one while the first is open is refused,
+and so is starting one while the adapter reconnects to zwave-js. When the controller never answers the start, the action
+gives up after 20 seconds, and the adapter can take 40 seconds until it accepts the next one.
 
 **Add a Z-Wave device** is the plugin's only instance action. Reeve has no action to exclude a device, rebuild routes
 or remove a failed node; use another Z-Wave tool for those. When a node leaves the network, its device is marked
@@ -172,6 +174,8 @@ the command to whichever backend replica holds the adapter's session.
 
 Without Supervision a device only acknowledges that it received a command, and a device that answers "working" (a slow
 lock, for example) can still fail later. In both cases its next state report shows the outcome.
+A command that times out, or whose connection is lost before the answer, may have been carried out too, and its error
+says so.
 
 A node that zwave-js marks as dead is unavailable in Reeve until it answers again. When the controller is lost, every
 device becomes unavailable until the adapter has it back. A battery device that sleeps stays available.
@@ -213,7 +217,7 @@ The plugin's health follows the controller. Its diagnostics report `adapterOnlin
 | `Healthy` | The adapter is connected to the controller. |
 | `Unhealthy` | The controller is not available. The message carries the cause, for example the serial port error of zwave-js or the refused network key. |
 | `Degraded` | The plugin was not granted `workloads.command`, so it cannot command the adapter. |
-| `Unknown` | The adapter has not reported its controller yet. |
+| `Unknown` | The adapter has not reported its controller yet, has no session with Reeve, or has its session on another backend replica. The message says which. The plugin checks the session every 10 seconds. |
 
 The adapter records these counters on the .NET meter `Reeve.Adapters.ZWave`. It ships no exporter, so a collector in
 the process has to read them.

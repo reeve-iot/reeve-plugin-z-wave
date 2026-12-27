@@ -83,6 +83,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         _wsClient.NodeInterviewFailed += OnNodeInterviewFailedAsync;
         _wsClient.Disconnected += OnWebSocketDisconnectedAsync;
         _wsClient.InclusionProgress += OnInclusionProgressAsync;
+        _health.Changed += WakeAdapterLoop;
         _wsClient.NodeReachabilityChanged += OnNodeReachabilityChangedAsync;
         _wsClient.NodeValueUnitReported += OnNodeValueUnitReportedAsync;
     }
@@ -123,8 +124,8 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
                         await _wsClient.ConnectAsync(endpoint, stoppingToken);
                         await _wsClient.SetApiSchemaAsync(stoppingToken);
                         await _wsClient.StartListeningAsync(stoppingToken);
-                        _discoveryReady = true;
                         await EndInclusionLeftOpenAsync();
+                        _discoveryReady = true;
                         _logger.LogInformation("WebSocket connected to zwave-js-server on port {Port}", _options.ZwaveJsServerPort);
                     }
                     catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
@@ -255,13 +256,24 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             return Fail(command.CorrelationId, ZwaveErrorCodes.CommandTimedOut,
                 $"Node {cmd.NodeId} did not answer in time. A sleeping device can still take the command when it wakes up.");
         }
+        catch (ZwaveJsProtocolException ex) when (ex.ErrorCode == ZwaveJsWebSocketClient.DisconnectedErrorCode)
+        {
+            return Fail(command.CorrelationId, ZwaveErrorCodes.ZwaveJsServerNotReady,
+                $"The connection to zwave-js was lost before node {cmd.NodeId} answered. The command may still have been carried out.");
+        }
         if (result.Success && ZwaveJsSetValueStatus.RefusalOf(result) is { } refusal)
         {
             return Fail(command.CorrelationId, ZwaveErrorCodes.SetValueFailed,
                 $"Node {cmd.NodeId} did not take {cmd.CommandClassName} {cmd.Property}: {refusal}");
         }
-        return new AdapterCommandResponse(command.CorrelationId, result.Success, result.ErrorCode, result.Message);
+        return ResponseTo(command, result);
     }
+
+    private static AdapterCommandResponse ResponseTo(AdapterCommand command, ZwaveJsResultEnvelope result) =>
+        result.Success
+            ? new AdapterCommandResponse(command.CorrelationId, true, result.ErrorCode, result.Message)
+            : new AdapterCommandResponse(command.CorrelationId, false, result.ErrorCode,
+                string.IsNullOrWhiteSpace(result.Message) ? WithoutMessage(result.ErrorCode) : result.Message);
 
     private async Task<AdapterCommandResponse> HandleControlAsync(AdapterCommand command, CancellationToken cancellationToken)
     {
@@ -306,7 +318,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             _ => new ZwaveJsResultEnvelope(string.Empty, false, null, "unknown_action", $"Action '{cmd.Action}' not supported"),
         };
 
-        return new AdapterCommandResponse(command.CorrelationId, result.Success, result.ErrorCode, result.Message);
+        return ResponseTo(command, result);
     }
 
     private string DescribeUnavailableController()
@@ -496,6 +508,10 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
                 "Secure inclusion requires all four network keys to be configured");
         }
 
+        if (!_discoveryReady)
+        {
+            return Refusal(ZwaveErrorCodes.ZwaveJsServerNotReady, DescribeUnavailableController());
+        }
         if (!TryClaimInclusion(cmd.FlowId, out var generation))
         {
             return InclusionAlreadyRunning();
@@ -586,8 +602,19 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
     private async Task EndInclusionLeftOpenAsync()
     {
         if (!_inclusionLeftOpen) return;
+        if (!await TryStopOnControllerAsync())
+        {
+            TrackInclusionLeftOpen();
+            return;
+        }
         _inclusionLeftOpen = false;
-        if (!await TryStopOnControllerAsync()) TrackInclusionLeftOpen();
+        lock (_inclusionLock)
+        {
+            if (!IsInclusionOpen(_inclusion.Phase)) return;
+            _inclusion = InclusionPhase(ZwaveInclusionPhases.Idle);
+            _inclusionOwner = null;
+            _inclusionGeneration++;
+        }
     }
 
     private void TrackInclusionLeftOpen() => TryClaimInclusion(flowId: null, out _);
@@ -1142,7 +1169,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
 
             status = ready
                 ? new ControllerStatus(true, null)
-                : new ControllerStatus(false, _health.LastError ?? _controllerStatus?.Error ?? "The connection to zwave-js-server was lost.");
+                : new ControllerStatus(false, _health.LastError ?? _controllerStatus?.Error ?? "The connection to zwave-js-server was lost. The adapter is restoring it.");
             if (status == _controllerStatus) return;
             _controllerStatus = status;
         }
@@ -1261,7 +1288,9 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         string.IsNullOrWhiteSpace(payloadJson) ? null : JsonSerializer.Deserialize(payloadJson, typeInfo);
 
     private static AdapterCommandResponse Fail(Guid correlationId, string errorCode, string errorMessage) =>
-        new(correlationId, Success: false, ErrorCode: errorCode, ErrorMessage: errorMessage);
+        new(correlationId, Success: false, ErrorCode: errorCode, ErrorMessage: string.IsNullOrWhiteSpace(errorMessage) ? WithoutMessage(errorCode) : errorMessage);
+
+    private static string WithoutMessage(string? errorCode) => $"zwave-js refused the command without a message ({errorCode ?? "no error code"}).";
 
     private async Task EndInclusionBeforeStoppingAsync()
     {

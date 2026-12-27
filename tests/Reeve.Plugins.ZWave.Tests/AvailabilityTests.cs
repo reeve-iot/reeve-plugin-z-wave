@@ -4,6 +4,7 @@ using Reeve.Adapters.ZWave.Contracts;
 using Reeve.PluginAbstractions;
 using Reeve.PluginAbstractions.Diagnostics;
 using Reeve.PluginAuthoring.TestKit;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using Xunit;
 
@@ -14,11 +15,17 @@ public sealed class AvailabilityTests : IDisposable
     private readonly FakePluginHostServices _host = new();
     private readonly ZWavePlugin _plugin;
 
+    private readonly IWorkloadCommandSender _sender = Substitute.For<IWorkloadCommandSender>();
+    private readonly FakeTimeProvider _time = new();
+
     public AvailabilityTests()
     {
-        _host.With(Substitute.For<IWorkloadCommandSender>());
-        _plugin = new ZWavePlugin(Guid.NewGuid(), new Dictionary<string, string> { ["AdapterInstanceId"] = "home" }, _host);
+        _host.With(_sender);
+        _plugin = new ZWavePlugin(Guid.NewGuid(), new Dictionary<string, string> { ["AdapterInstanceId"] = "home" }, _host) { Time = _time };
     }
+
+    private void SessionIs(WorkloadSessionOwnership ownership) =>
+        _sender.GetSessionOwnershipAsync("zwave-adapter", Arg.Any<CancellationToken>()).Returns(new ValueTask<WorkloadSessionOwnership>(ownership));
 
     public void Dispose() => _host.Dispose();
 
@@ -68,5 +75,35 @@ public sealed class AvailabilityTests : IDisposable
         await ControllerAsync(ready: true);
 
         _plugin.GetHealth().Status.Should().Be(PluginHealthStatus.Healthy);
+    }
+
+    [Theory]
+    [InlineData(WorkloadSessionOwnership.NoSession, "*not connected to Reeve*")]
+    [InlineData(WorkloadSessionOwnership.Remote, "*Another backend replica holds the session*")]
+    public async Task The_plugin_does_not_vouch_for_a_controller_whose_adapter_it_does_not_hear(WorkloadSessionOwnership ownership, string message)
+    {
+        SessionIs(WorkloadSessionOwnership.Local);
+        await _plugin.StartAsync(CancellationToken.None);
+        await ControllerAsync(ready: true);
+        _plugin.GetHealth().Status.Should().Be(PluginHealthStatus.Healthy);
+
+        SessionIs(ownership);
+        _time.Advance(ZWavePlugin.SessionCheckInterval);
+
+        _plugin.GetHealth().Status.Should().Be(PluginHealthStatus.Unknown);
+        _plugin.GetHealth().Message.Should().Match(message);
+        await _plugin.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task A_command_that_finds_no_session_is_enough_to_doubt_the_controller()
+    {
+        await ControllerAsync(ready: true);
+        _sender.SendAdapterCommandAndAwaitAsync(Arg.Any<string>(), Arg.Any<AdapterCommand>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(WorkloadCommandAwaitResult.NoSession);
+
+        await FluentActions.Awaiting(() => _plugin.SendDeviceCommandAsync("home:7", "state", "{\"state\":true}", CancellationToken.None)).Should().ThrowAsync<InvalidOperationException>();
+
+        _plugin.GetHealth().Message.Should().Contain("not connected to Reeve");
     }
 }

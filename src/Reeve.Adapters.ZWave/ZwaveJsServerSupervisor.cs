@@ -12,6 +12,8 @@ public interface IZwaveJsHealthSource
     string? LastError { get; }
 
     long RestartCount { get; }
+
+    event Action? Changed;
 }
 
 public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSource
@@ -55,7 +57,7 @@ public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSo
 
     public long RestartCount => Interlocked.Read(ref _restartCount);
 
-    public event Action? Ready;
+    public event Action? Changed;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -112,6 +114,7 @@ public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSo
                     _isHealthy = false;
                     _lastError = await DescribeFailedStartAsync(_current, ct);
                     RecordCrash();
+                    Changed?.Invoke();
                     await DisposeCurrentAsync(ct);
                 }
                 else
@@ -119,7 +122,7 @@ public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSo
                     var readyAt = _time.GetUtcNow();
                     _isHealthy = true;
                     _lastError = null;
-                    Ready?.Invoke();
+                    Changed?.Invoke();
                     var exit = await _current.ExitedTask.WaitAsync(ct);
                     _isHealthy = false;
                     _lastError = DescribeExit(_current, exit);
@@ -129,6 +132,7 @@ public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSo
                         attempt = 0;
                     }
                     RecordCrash();
+                    Changed?.Invoke();
                     await DisposeCurrentAsync(ct);
                 }
             }
@@ -142,6 +146,7 @@ public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSo
                 _lastError = ex.Message;
                 _logger.LogError(ex, "zwave-js-server subprocess crashed");
                 RecordCrash();
+                Changed?.Invoke();
                 await DisposeCurrentAsync(ct);
             }
 

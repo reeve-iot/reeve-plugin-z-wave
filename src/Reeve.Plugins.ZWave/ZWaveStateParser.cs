@@ -170,7 +170,7 @@ public static class ZWaveStateParser
     {
         var smokeDetected = ReadOnAnyEndpoint(p, d.Smoke, d.UnmappedProperties);
         var coDetected = ReadOnAnyEndpoint(p, d.CarbonMonoxide, d.UnmappedProperties);
-        var alarm = AlarmDetails.Read(p, AnyOf(smokeDetected, coDetected),
+        var alarm = AlarmDetails.Read(p, d.UnmappedProperties, AnyOf(smokeDetected, coDetected),
             ZWaveNotificationValues.SmokePrefix, ZWaveNotificationValues.CarbonMonoxidePrefix);
 
         return new SmokeCoDetectorDevice(
@@ -193,7 +193,7 @@ public static class ZWaveStateParser
         var gasDetected = AnyOf(
             ReadOnAnyEndpoint(p, d.GasDetected, d.UnmappedProperties),
             ReadOnAnyEndpoint(p, new DiscoveredToggleFeature(ZWaveNotificationValues.ToxicGas, "Toxic Gas", IsControllable: false), d.UnmappedProperties));
-        var alarm = AlarmDetails.Read(p, gasDetected, ZWaveNotificationValues.GasPrefix);
+        var alarm = AlarmDetails.Read(p, d.UnmappedProperties, gasDetected, ZWaveNotificationValues.GasPrefix);
 
         return new GasDetectorDevice(
             id, sourceId, friendlyName, online, ts,
@@ -215,13 +215,10 @@ public static class ZWaveStateParser
 
     private static bool? ReadOnAnyEndpoint(
         VendorPayload p, DiscoveredToggleFeature? feature, IReadOnlyCollection<DiscoveredUnmappedProperty>? unmapped) =>
-        feature is null
-            ? null
-            : AnyOf([
-                p.GetToggle(feature.StateKey),
-                .. (unmapped ?? [])
-                    .Where(property => ZWaveCommandClassMapper.IsEndpointReadingOf(feature.StateKey, property.Key))
-                    .Select(property => p.GetToggle(property.Key))]);
+        feature is null ? null : AnyOf(KeysOnEveryEndpoint(feature.StateKey, unmapped).Select(p.GetToggle));
+
+    private static IEnumerable<string> KeysOnEveryEndpoint(string key, IReadOnlyCollection<DiscoveredUnmappedProperty>? unmapped) =>
+        [key, .. (unmapped ?? []).Select(property => property.Key).Where(other => ZWaveCommandClassMapper.IsEndpointReadingOf(key, other))];
 
     private static bool? AnyOf(params IEnumerable<bool?> readings)
     {
@@ -235,16 +232,18 @@ public static class ZWaveStateParser
         private const int GasAlarmTest = 5;
         private const int AlarmSilenced = 6;
 
-        public static AlarmDetails Read(VendorPayload p, bool? detected, params string[] prefixes)
+        public static AlarmDetails Read(
+            VendorPayload p, IReadOnlyCollection<DiscoveredUnmappedProperty>? unmapped, bool? detected, params string[] prefixes)
         {
-            var alarmStatus = prefixes.Select(prefix => p.GetInt(prefix + ZWaveNotificationValues.AlarmStatusSuffix)).ToList();
+            bool? Flag(string suffix) =>
+                AnyOf(prefixes.SelectMany(prefix => KeysOnEveryEndpoint(prefix + suffix, unmapped)).Select(p.GetToggle));
+
+            var alarmStatus = prefixes
+                .SelectMany(prefix => KeysOnEveryEndpoint(prefix + ZWaveNotificationValues.AlarmStatusSuffix, unmapped)).Select(p.GetInt).ToList();
             var muted = AnyOf(alarmStatus.Select(status => status is { } code ? code == AlarmSilenced : (bool?)null));
             var testing = AnyOf(alarmStatus.Select(status => status is { } code ? code is SmokeAlarmTest or GasAlarmTest : (bool?)null));
-            var endOfLife = AnyOf(prefixes.Select(prefix => p.GetToggle(prefix + ZWaveNotificationValues.EndOfLifeSuffix)));
-            var fault = AnyOf([
-                .. prefixes.Select(prefix => p.GetToggle(prefix + ZWaveNotificationValues.TestFailedSuffix)),
-                .. prefixes.Select(prefix => p.GetToggle(prefix + ZWaveNotificationValues.InspectionSuffix)),
-                .. prefixes.Select(prefix => p.GetToggle(prefix + ZWaveNotificationValues.DustSuffix))]);
+            var endOfLife = Flag(ZWaveNotificationValues.EndOfLifeSuffix);
+            var fault = AnyOf(Flag(ZWaveNotificationValues.TestFailedSuffix), Flag(ZWaveNotificationValues.InspectionSuffix), Flag(ZWaveNotificationValues.DustSuffix));
 
             var state = detected == true ? AlarmStateTokens.Critical
                 : AnyOf(testing, endOfLife, fault) == true ? AlarmStateTokens.Warning
