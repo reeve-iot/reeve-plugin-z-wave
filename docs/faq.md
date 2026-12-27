@@ -86,6 +86,11 @@ zwave-js marked the node as dead because it did not answer. The device is availa
 its power and its distance to the network. If every device is unavailable, the controller is lost: the health of the
 plugin instance names the cause.
 
+### A device of the network does not appear in Reeve
+
+The node has not answered since `zwave-js-server` started, so the adapter cannot describe it. The adapter log names it:
+`Z-Wave node <id> is dead`. The device appears as soon as the node answers.
+
 ### A device appears as unknown, with raw state only
 
 Either the node has no command class the plugin maps, or its discovery frame arrived without the value descriptors, so

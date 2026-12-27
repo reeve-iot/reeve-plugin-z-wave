@@ -114,8 +114,8 @@ A mains-powered node has to answer first. Until it does, zwave-js lists it with 
 no values. The adapter does not describe such a node: a description without values would turn the device into an unknown
 one. It keeps the description it has, or Reeve keeps the device it stored, and only `nodeReachable: false` is sent once
 zwave-js marks the node dead. The full description follows when the node answers, and a node that Reeve does not know
-yet appears only then. A node whose interview is not complete
-is described at once and again when it is ready.
+yet appears only then. The adapter logs a warning for each dead node it has not described. A node whose interview is
+not complete is described at once and again when it is ready.
 
 The plugin passes `nodeReachable` on as the device's availability. On `controllerReady: false` it marks every device it
 knows unavailable and reports itself `Unhealthy` with the cause. An adapter that is gone publishes nothing, so the plugin
@@ -123,7 +123,7 @@ also reads the ownership of the session every 10 seconds. Without a session, or 
 is `Unknown`: the host judges a lost session itself, and only the replica that holds it hears the controller.
 
 The plugin refuses a command for a node that was not described since the plugin started. The error says whether the node
-is dead or not ready.
+is dead, or that it is not ready or has left the network.
 
 #### Inclusion
 

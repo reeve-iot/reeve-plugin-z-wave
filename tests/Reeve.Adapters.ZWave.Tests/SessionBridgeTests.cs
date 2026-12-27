@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AwesomeAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -22,6 +23,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
     private readonly FakeZwaveJsWebSocketClient _ws = new();
     private readonly FakeHealthSource _health = new() { IsHealthy = true };
     private readonly SessionTestGateway _gateway = new();
+    private readonly CapturingLogger<SessionBridge> _logger = new();
     private readonly ZWaveAdapterOptions _adapterOptions = new() { AdapterInstanceId = InstanceId };
     private SessionBridge _bridge = null!;
     private WorkloadSessionClient _client = null!;
@@ -33,7 +35,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         _ws.Changed = _gateway.Changed.Raise;
         var options = Options.Create(_adapterOptions);
         _bridge = new SessionBridge(
-            NullLogger<SessionBridge>.Instance,
+            _logger,
             options,
             _ws,
             supervisor: null!,
@@ -1011,6 +1013,30 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         _gateway.Discovered().Should().BeEmpty("a description without values would take the device its type");
         (await ReachableInSnapshotAsync(60)).Should().BeFalse();
         (await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token)).Devices.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_dead_node_that_was_not_described_is_named_in_the_log(bool deadWhenListed)
+    {
+        var node = SeedNode(62);
+
+        await _ws.RaiseNodeAddedAsync(node with { Node = node.Node with { AwaitsContact = true, IsDead = deadWhenListed } });
+        if (!deadWhenListed) await _ws.RaiseNodeReachabilityChangedAsync(62, reachable: false);
+
+        _logger.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning)
+            .Which.Message.Should().StartWith("Z-Wave node 62 is dead");
+    }
+
+    [Fact]
+    public async Task A_dead_node_that_is_described_is_not_logged_as_missing()
+    {
+        await _ws.RaiseNodeAddedAsync(SeedNode(63));
+
+        await _ws.RaiseNodeReachabilityChangedAsync(63, reachable: false);
+
+        _logger.Entries.Should().NotContain(entry => entry.Level == LogLevel.Warning);
     }
 
     [Fact]
