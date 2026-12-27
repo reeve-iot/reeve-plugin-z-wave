@@ -1,0 +1,68 @@
+using System.Net;
+using System.Net.Sockets;
+
+namespace Reeve.Adapters.ZWave.SimulatorTests;
+
+internal sealed class AdapterProcess : IAsyncDisposable
+{
+    private const string ImageVariable = "ZWAVE_ADAPTER_IMAGE";
+
+    private readonly ChildProcess _process;
+    private readonly string? _container;
+    private readonly DirectoryInfo _cache;
+
+    private AdapterProcess(ChildProcess process, string? container, DirectoryInfo cache)
+    {
+        _process = process;
+        _container = container;
+        _cache = cache;
+    }
+
+    public IReadOnlyList<string> Output => _process.Output;
+
+    public static AdapterProcess Start(string controllerAddress, Uri gatewayUrl, Guid instanceId, NetworkKeys keys)
+    {
+        var cache = Directory.CreateTempSubdirectory("zwave-adapter-");
+        var environment = new Dictionary<string, string>(keys.Variables)
+        {
+            ["REEVE_GATEWAY_URL"] = gatewayUrl.ToString(),
+            ["REEVE_WORKLOAD_TOKEN"] = "simulator-workload-token",
+            ["REEVE_INSTANCE_ID"] = instanceId.ToString(),
+            ["REEVE_SPEC_HASH"] = "sha256:simulator",
+            ["ZWave__SerialPort"] = controllerAddress,
+            ["ZWave__ZwaveJsServerPort"] = FreePort().ToString(),
+        };
+
+        if (Environment.GetEnvironmentVariable(ImageVariable) is { Length: > 0 } image)
+        {
+            var container = $"zwave-adapter-{instanceId:N}";
+            var variables = environment.Keys.SelectMany(name => new[] { "--env", name });
+            return new AdapterProcess(
+                ChildProcess.Start("docker", ["run", "--rm", "--name", container, "--network", "host", .. variables, image], environment, _ => { }),
+                container, cache);
+        }
+
+        environment["ZWave__ZwaveJsServerEntryPoint"] = Path.Combine(BuildOutput.ZwaveJsBundle, "node_modules/@zwave-js/server/dist-cjs/bin/server.js");
+        environment["ZWave__CacheDirectory"] = cache.FullName;
+        environment["ZWave__KeyHashStateFile"] = Path.Combine(cache.FullName, ".key-hash");
+        return new AdapterProcess(ChildProcess.Start("dotnet", [BuildOutput.AdapterAssembly], environment, _ => { }), null, cache);
+    }
+
+    private static int FreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_container is not null)
+        {
+            await using var removal = ChildProcess.Start("docker", ["rm", "--force", _container], new Dictionary<string, string>(), _ => { });
+            await removal.WaitForExitAsync();
+        }
+        await _process.DisposeAsync();
+        _cache.Delete(recursive: true);
+    }
+}
