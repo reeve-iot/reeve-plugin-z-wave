@@ -1,6 +1,9 @@
 using AwesomeAssertions;
+using Reeve.Adapters.Protocol;
+using Reeve.Adapters.ZWave.Contracts;
 using Reeve.Contracts.Devices.Canonical;
 using Reeve.PluginAbstractions;
+using Reeve.PluginAuthoring.TestKit;
 using Reeve.Plugins.ZWave;
 using Xunit;
 
@@ -192,33 +195,87 @@ public sealed class ZWaveSensorStateTests
         actual.Should().BeNull($"'{input}' must not map to any canonical sensor key");
     }
 
-    [Theory]
-    [InlineData("door/window", "contact")]
-    [InlineData("motion detection", "motion")]
-    [InlineData("motion", "motion")]
-    [InlineData("water alarm", "leak")]
-    [InlineData("occupancy detected", "occupancy")]
-    [InlineData("occupancy", "occupancy")]
-    [InlineData("tampering detected", "tamper")]
-    [InlineData("tamper", "tamper")]
-    [InlineData("vibration detected", "vibration")]
-    [InlineData("glass breakage detected", "vibration")]
-    public void CanonicalNotificationKeyFor_KnownTypes_ReturnCorrectKey(string input, string expectedKey)
+    private static async Task<SensorDevice> StateAfterAsync(
+        IReadOnlyList<ZwaveNodeValueDescriptor> values, params DeviceStateMessage[] reports)
     {
-        var actual = ZWaveCommandClassMapper.CanonicalNotificationKeyFor(input);
-        actual.Should().Be(expectedKey, $"notification type '{input}' should map to canonical key '{expectedKey}'");
+        using var host = new FakePluginHostServices();
+        var plugin = new ZWavePlugin(Guid.NewGuid(), new Dictionary<string, string>(), host);
+        await plugin.IngestDiscoveredDeviceAsync(TestFrames.Discovered(5, values));
+        foreach (var report in reports) await plugin.IngestDeviceStateAsync(report);
+        return host.DeviceEventSink.CanonicalStateChanges.Last().State.Should().BeOfType<SensorDevice>().Subject;
     }
 
+    private static ZwaveNodeValueDescriptor Value(string name, int commandClass, string property, string? propertyKey = null, string? unit = null) =>
+        new(name, commandClass, 0, property, propertyKey, null, unit, false, null, propertyKey);
+
+    private static async Task<SensorDevice> NotifiedAsync(string type, string variable, int code) =>
+        await StateAfterAsync([Value("Notification", 0x71, type, variable)], TestFrames.State(5, 0x71, "Notification", type, variable, code));
+
     [Theory]
-    [InlineData("smoke alarm")]
-    [InlineData("smoke")]
-    [InlineData("carbon monoxide")]
-    [InlineData("gas alarm")]
-    [InlineData("gas leak")]
-    [InlineData("combustible gas detected")]
-    public void CanonicalNotificationKeyFor_DetectorTypes_ReturnNull(string input)
+    [InlineData(22, true)]
+    [InlineData(5632, true)]
+    [InlineData(5633, true)]
+    [InlineData(23, false)]
+    public async Task A_door_state_is_open_or_closed(int code, bool open) =>
+        (await NotifiedAsync("Access Control", "Door state", code)).ContactOpen.Should().Be(open);
+
+    [Theory]
+    [InlineData(7, true)]
+    [InlineData(8, true)]
+    [InlineData(0, false)]
+    public async Task A_motion_status_is_motion(int code, bool detected) =>
+        (await NotifiedAsync("Home Security", "Motion sensor status", code)).MotionDetected.Should().Be(detected);
+
+    [Theory]
+    [InlineData("Home Security", "Cover status", 3, nameof(SensorDevice.TamperDetected))]
+    [InlineData("Water Alarm", "Sensor status", 2, nameof(SensorDevice.LeakDetected))]
+    [InlineData("Home monitoring", "Home occupancy status", 2, nameof(SensorDevice.OccupancyDetected))]
+    public async Task A_notification_fills_only_its_own_reading(string type, string variable, int code, string reading)
     {
-        var actual = ZWaveCommandClassMapper.CanonicalNotificationKeyFor(input);
-        actual.Should().BeNull($"detector notification type '{input}' must return null (a dedicated safety type owns it)");
+        var state = await NotifiedAsync(type, variable, code);
+
+        var detected = new Dictionary<string, bool?>
+        {
+            [nameof(SensorDevice.MotionDetected)] = state.MotionDetected,
+            [nameof(SensorDevice.ContactOpen)] = state.ContactOpen,
+            [nameof(SensorDevice.TamperDetected)] = state.TamperDetected,
+            [nameof(SensorDevice.LeakDetected)] = state.LeakDetected,
+            [nameof(SensorDevice.OccupancyDetected)] = state.OccupancyDetected,
+        };
+        detected.Where(entry => entry.Value is not null).Should().ContainSingle().Which.Should().Be(KeyValuePair.Create(reading, (bool?)true));
+    }
+
+    [Fact]
+    public async Task A_notification_outranks_the_binary_sensor_for_the_same_reading()
+    {
+        var state = await StateAfterAsync(
+            [Value("Binary Sensor", 0x30, "Motion"), Value("Notification", 0x71, "Home Security", "Motion sensor status")],
+            TestFrames.State(5, 0x71, "Notification", "Home Security", "Motion sensor status", 8),
+            TestFrames.State(5, 0x30, "Binary Sensor", "Motion", null, false));
+
+        state.MotionDetected.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Formaldehyde_converts_from_moles_to_micrograms()
+    {
+        const string property = "Formaldehyde (CH₂O) level";
+
+        var state = await StateAfterAsync([Value("Multilevel Sensor", 0x31, property, unit: "mol/m³")],
+            TestFrames.State(5, 0x31, "Multilevel Sensor", property, null, 0.000002));
+
+        state.Formaldehyde.Should().BeApproximately(60.05, 0.01);
+    }
+
+    [Fact]
+    public async Task A_charging_status_does_not_overwrite_the_battery_level()
+    {
+        var state = await StateAfterAsync(
+            [Value("Multilevel Sensor", 0x31, "Air temperature", unit: "°C"), Value("Battery", 0x80, "level")],
+            TestFrames.State(5, 0x80, "Battery", "level", null, 64),
+            TestFrames.State(5, 0x80, "Battery", "chargingStatus", null, 1),
+            TestFrames.State(5, 0x31, "Multilevel Sensor", "Air temperature", null, 20.5));
+
+        state.BatteryLevel.Should().Be(64);
     }
 }

@@ -64,17 +64,18 @@ public class ZWaveCommandClassMapperTests
             CommandClassName: "Color Switch",
             CommandClass: 0x33,
             Endpoint: null,
-            Property: "red",
-            PropertyKey: "color_red",
+            Property: "currentColor",
+            PropertyKey: "2",
             Value: 255,
             Unit: null,
             Timestamp: DateTimeOffset.UtcNow,
-            SequenceNumber: 3);
+            SequenceNumber: 3,
+            PropertyKeyName: "Red");
 
         var mapped = ZWaveCommandClassMapper.TryMap(envelope);
 
         Assert.NotNull(mapped);
-        Assert.Equal("color_color_red", mapped.FeatureKey);
+        Assert.Equal("color_red", mapped.FeatureKey);
         Assert.Equal(255, mapped.Value);
         Assert.Equal("light", mapped.DeviceCategory);
     }
@@ -204,7 +205,7 @@ public class ZWaveCommandClassMapperTests
     }
 
     [Fact]
-    public void MapNotification_DoorWindow_MapsToContact()
+    public void MapNotification_DoorState_MapsToContact()
     {
         var envelope = new ZwaveValueUpdateEnvelope(
             AdapterInstanceId: "test",
@@ -213,8 +214,8 @@ public class ZWaveCommandClassMapperTests
             CommandClass: 0x71,
             Endpoint: null,
             Property: "Access Control",
-            PropertyKey: "Door/Window",
-            Value: true,
+            PropertyKey: "Door state",
+            Value: 22,
             Unit: null,
             Timestamp: DateTimeOffset.UtcNow,
             SequenceNumber: 9);
@@ -235,7 +236,7 @@ public class ZWaveCommandClassMapperTests
             CommandClassName: "Binary Sensor",
             CommandClass: 0x30,
             Endpoint: null,
-            Property: "currentValue",
+            Property: "Motion",
             PropertyKey: null,
             Value: true,
             Unit: null,
@@ -245,7 +246,7 @@ public class ZWaveCommandClassMapperTests
         var mapped = ZWaveCommandClassMapper.TryMap(envelope);
 
         Assert.NotNull(mapped);
-        Assert.Equal("motion", mapped.FeatureKey);
+        Assert.Equal("binary_motion", mapped.FeatureKey);
         Assert.Equal("sensor", mapped.DeviceCategory);
     }
 
@@ -283,9 +284,9 @@ public class ZWaveCommandClassMapperTests
             CommandClassName: "Door Lock",
             CommandClass: 0x62,
             Endpoint: null,
-            Property: "targetMode",
+            Property: "currentMode",
             PropertyKey: null,
-            Value: "locked",
+            Value: 255,
             Unit: null,
             Timestamp: DateTimeOffset.UtcNow,
             SequenceNumber: 12);
@@ -294,7 +295,7 @@ public class ZWaveCommandClassMapperTests
 
         Assert.NotNull(mapped);
         Assert.Equal("lock_state", mapped.FeatureKey);
-        Assert.Equal("locked", mapped.Value);
+        Assert.Equal(255, mapped.Value);
         Assert.Equal("lock", mapped.DeviceCategory);
     }
 

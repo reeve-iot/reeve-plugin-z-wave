@@ -17,14 +17,17 @@ public sealed class ZWaveSensorDescriptorTests
             Writable: false,
             CurrentValue: null);
 
-    private static ZwaveNodeValueDescriptor Notification(string notificationTypeLabel) =>
-        new("Notification", 0x71, Endpoint: null,
-            Property: "Home Security",
-            PropertyKey: notificationTypeLabel,
-            Label: notificationTypeLabel,
+    private static ZwaveNodeValueDescriptor Notification(string type, string variable) =>
+        new("Notification", 0x71, Endpoint: 0,
+            Property: type,
+            PropertyKey: variable,
+            Label: variable,
             Unit: null,
             Writable: false,
             CurrentValue: null);
+
+    private static ZwaveNodeValueDescriptor BinarySensor(string sensorType) =>
+        new("Binary Sensor", 0x30, Endpoint: 0, Property: sensorType, PropertyKey: null, Label: null, Unit: null, Writable: false, CurrentValue: null);
 
     private static DiscoveredSensorDevice Classify(params ZwaveNodeValueDescriptor[] values)
     {
@@ -105,7 +108,7 @@ public sealed class ZWaveSensorDescriptorTests
     [Fact]
     public void WaterAlarm_MapsToLeakDetected()
     {
-        var sensor = Classify(Notification("water alarm"));
+        var sensor = Classify(Notification("Water Alarm", "Sensor status"));
 
         sensor.LeakDetected.Should().NotBeNull(
             "'water alarm' notification must fill the LeakDetected slot");
@@ -119,7 +122,7 @@ public sealed class ZWaveSensorDescriptorTests
     [Fact]
     public void Occupancy_MapsToOccupancyDetected_NotMotionDetected()
     {
-        var sensor = Classify(Notification("occupancy detected"));
+        var sensor = Classify(Notification("Home monitoring", "Home occupancy status"));
 
         sensor.OccupancyDetected.Should().NotBeNull(
             "a label containing 'occupancy' must fill the OccupancyDetected slot");
@@ -133,7 +136,7 @@ public sealed class ZWaveSensorDescriptorTests
     [Fact]
     public void MotionDetection_MapsToMotionDetected_NotOccupancy()
     {
-        var sensor = Classify(Notification("motion detection"));
+        var sensor = Classify(Notification("Home Security", "Motion sensor status"));
 
         sensor.MotionDetected.Should().NotBeNull(
             "'motion detection' must fill the MotionDetected slot");
@@ -147,7 +150,7 @@ public sealed class ZWaveSensorDescriptorTests
     [Fact]
     public void Tamper_MapsToTamperDetected()
     {
-        var sensor = Classify(Notification("tampering detected"));
+        var sensor = Classify(Notification("Home Security", "Cover status"));
 
         sensor.TamperDetected.Should().NotBeNull(
             "a label containing 'tamper' must fill the TamperDetected slot");
@@ -251,10 +254,10 @@ public sealed class ZWaveSensorDescriptorTests
             Sensor("ultraviolet", "UV Index"),
             Sensor("loudness", "dB"),
             Sensor("Soil humidity", "%"),
-            Notification("occupancy detected"),
-            Notification("water alarm"),
-            Notification("tampering detected"),
-            Notification("vibration detected"));
+            Notification("Home monitoring", "Home occupancy status"),
+            Notification("Water Alarm", "Sensor status"),
+            Notification("Home Security", "Cover status"),
+            BinarySensor("Glass Break"));
 
         sensor.Co2.Should().NotBeNull();
         sensor.Co2!.IsControllable.Should().BeFalse("Co2 is read-only");
@@ -300,8 +303,8 @@ public sealed class ZWaveSensorDescriptorTests
     public void SmokeAlarm_RoutesToSmokeCoDetectorDevice_NotSensorDevice()
     {
         var notification = new ZwaveNodeValueDescriptor("Notification", 0x71, Endpoint: null,
-            Property: "smoke alarm",
-            PropertyKey: "smoke alarm",
+            Property: "Smoke Alarm",
+            PropertyKey: "Sensor status",
             Label: "Smoke alarm",
             Unit: null,
             Writable: false,
@@ -320,7 +323,7 @@ public sealed class ZWaveSensorDescriptorTests
     public void GasAlarm_RoutesToGasDetectorDevice_NotSensorDevice()
     {
         var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice("inst:42", "Gas Detector",
-            [Notification("gas alarm")]);
+            [Notification("Gas alarm", "Combustible gas status")]);
 
         discovered.Should().BeOfType<DiscoveredGasDetectorDevice>(
             "a 'gas alarm' Notification node must route to DiscoveredGasDetectorDevice");
@@ -334,9 +337,32 @@ public sealed class ZWaveSensorDescriptorTests
     public void GasArm_DoesNotSwallow_SmokeCoDetector()
     {
         var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice("inst:42", "Combined Alarm",
-            [Notification("smoke alarm"), Notification("gas alarm")]);
+            [Notification("Smoke Alarm", "Sensor status"), Notification("Gas alarm", "Combustible gas status")]);
 
         discovered.Should().BeOfType<DiscoveredSmokeCoDetectorDevice>(
             "smoke/CO is classified before gas; a combined smoke+gas alarm is a SmokeCoDetector, not a GasDetector");
+    }
+
+    [Theory]
+    [InlineData("Volatile Organic Compound level", "ppm", "voc")]
+    [InlineData("Illuminance", "%", "illuminance")]
+    [InlineData("Current", "mA", "current")]
+    public void A_reading_in_a_unit_reeve_does_not_use_is_an_unmapped_property_with_its_own_unit(string sensorType, string unit, string key)
+    {
+        var sensor = Classify(Sensor(sensorType, unit));
+
+        sensor.UnmappedProperties.Should().ContainSingle().Which.Should().Match<DiscoveredUnmappedProperty>(p => p.Key == key && p.Unit == unit);
+        (sensor.Voc ?? sensor.Illuminance ?? sensor.Current).Should().BeNull();
+    }
+
+    [Fact]
+    public void Each_binary_sensor_type_fills_its_own_slot()
+    {
+        var sensor = Classify(BinarySensor("Door/Window"), BinarySensor("Water"), BinarySensor("Tamper"));
+
+        sensor.ContactOpen.Should().NotBeNull();
+        sensor.LeakDetected.Should().NotBeNull();
+        sensor.TamperDetected.Should().NotBeNull();
+        sensor.MotionDetected.Should().BeNull();
     }
 }

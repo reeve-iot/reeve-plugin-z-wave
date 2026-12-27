@@ -397,8 +397,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
             return;
         }
 
-        if (envelope.CommandClass is ZWaveCommandClassMapper.CommandClassIds.SwitchBinary or ZWaveCommandClassMapper.CommandClassIds.SwitchMultilevel
-            && !string.Equals(envelope.Property, "currentValue", StringComparison.Ordinal))
+        if (!ZWaveCommandClassMapper.CarriesState(envelope))
         {
             return;
         }

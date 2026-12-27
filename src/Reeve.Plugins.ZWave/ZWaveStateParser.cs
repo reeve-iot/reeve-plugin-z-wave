@@ -176,110 +176,78 @@ public static class ZWaveStateParser
     private static CanonicalDevice ParseSmokeCoDetector(
         DiscoveredSmokeCoDetectorDevice d, Guid id, string sourceId, string friendlyName, VendorPayload p, bool online, DateTimeOffset? ts)
     {
-        bool? smokeDetected = null;
-        bool? coDetected = null;
-        string? alarmState = null;
-        bool? endOfLife = null;
-        bool? muted = null;
-        bool? faultDetected = null;
-
-        bool ReadDetection(DiscoveredToggleFeature slot)
-        {
-            var enriched = InterpretAlarmEventCode(p.GetInt(slot.StateKey));
-            if (enriched.HasValue)
-            {
-                alarmState ??= enriched.Value.AlarmState;
-                endOfLife ??= enriched.Value.EndOfLife;
-                muted ??= enriched.Value.Muted;
-                faultDetected ??= enriched.Value.FaultDetected;
-                return enriched.Value.Detected;
-            }
-
-            return p.GetToggle(slot.StateKey) ?? false;
-        }
-
-        if (d.Smoke is { } smokeSlot)
-            smokeDetected = ReadDetection(smokeSlot);
-        if (d.CarbonMonoxide is { } coSlot)
-            coDetected = ReadDetection(coSlot);
-
-        var batteryLevel = ReadDoubleOrNull(p, d.BatteryLevel?.StateKey);
+        var smokeDetected = ReadToggleOrNull(p, d.Smoke);
+        var coDetected = ReadToggleOrNull(p, d.CarbonMonoxide);
+        var alarm = AlarmDetails.Read(p, AnyOf(smokeDetected, coDetected),
+            ZWaveNotificationValues.SmokePrefix, ZWaveNotificationValues.CarbonMonoxidePrefix);
 
         return new SmokeCoDetectorDevice(
             id, sourceId, friendlyName, online, ts,
             SmokeDetected: smokeDetected,
             CoDetected: coDetected,
             CoPpm: null,
-            BatteryLevel: batteryLevel,
+            BatteryLevel: ReadDoubleOrNull(p, d.BatteryLevel?.StateKey),
             UnmappedProperties: MapUnmappedOrNull(d.UnmappedProperties, p),
-            EndOfLife: endOfLife,
-            FaultDetected: faultDetected,
-            Muted: muted,
+            EndOfLife: alarm.EndOfLife,
+            FaultDetected: alarm.FaultDetected,
+            Muted: alarm.Muted,
             Sensitivity: null,
-            AlarmState: alarmState);
+            AlarmState: alarm.State);
     }
 
     private static CanonicalDevice ParseGasDetector(
         DiscoveredGasDetectorDevice d, Guid id, string sourceId, string friendlyName, VendorPayload p, bool online, DateTimeOffset? ts)
     {
-        bool? gasDetected = null;
-        string? alarmState = null;
-        bool? endOfLife = null;
-        bool? muted = null;
-        bool? faultDetected = null;
-
-        if (d.GasDetected is { } gasSlot)
-        {
-            var enriched = InterpretAlarmEventCode(p.GetInt(gasSlot.StateKey));
-            if (enriched.HasValue)
-            {
-                gasDetected = enriched.Value.Detected;
-                alarmState = enriched.Value.AlarmState;
-                endOfLife = enriched.Value.EndOfLife;
-                muted = enriched.Value.Muted;
-                faultDetected = enriched.Value.FaultDetected;
-            }
-            else
-            {
-                gasDetected = p.GetToggle(gasSlot.StateKey) ?? false;
-            }
-        }
-
-        var batteryLevel = ReadDoubleOrNull(p, d.BatteryLevel?.StateKey);
+        var gasDetected = AnyOf(ReadToggleOrNull(p, d.GasDetected), p.GetToggle(ZWaveNotificationValues.ToxicGas));
+        var alarm = AlarmDetails.Read(p, gasDetected, ZWaveNotificationValues.GasPrefix);
 
         return new GasDetectorDevice(
             id, sourceId, friendlyName, online, ts,
             GasDetected: gasDetected,
             GasConcentration: null,
-            TestMode: d.TestMode is { } tm ? p.GetToggle(tm.StateKey) : null,
-            BatteryLevel: batteryLevel,
-            BatteryLow: d.BatteryLow is { } bl ? p.GetToggle(bl.StateKey) : null,
+            TestMode: ReadToggleOrNull(p, d.TestMode),
+            BatteryLevel: ReadDoubleOrNull(p, d.BatteryLevel?.StateKey),
+            BatteryLow: ReadToggleOrNull(p, d.BatteryLow),
             UnmappedProperties: MapUnmappedOrNull(d.UnmappedProperties, p),
-            EndOfLife: endOfLife,
-            FaultDetected: faultDetected,
-            Muted: muted,
+            EndOfLife: alarm.EndOfLife,
+            FaultDetected: alarm.FaultDetected,
+            Muted: alarm.Muted,
             Sensitivity: null,
-            AlarmState: alarmState);
+            AlarmState: alarm.State);
     }
 
-    internal static (bool Detected, string? AlarmState, bool? EndOfLife, bool? Muted, bool? FaultDetected)?
-        InterpretAlarmEventCode(int? code)
-    {
-        if (code is null)
-            return null;
+    private static bool? ReadToggleOrNull(VendorPayload p, DiscoveredToggleFeature? feature) =>
+        feature is null ? null : p.GetToggle(feature.StateKey);
 
-        return code.Value switch
+    private static bool? AnyOf(params IEnumerable<bool?> readings)
+    {
+        var reported = readings.Where(reading => reading.HasValue).ToList();
+        return reported.Count == 0 ? null : reported.Contains(true);
+    }
+
+    private sealed record AlarmDetails(string? State, bool? EndOfLife, bool? FaultDetected, bool? Muted)
+    {
+        private const int SmokeAlarmTest = 3;
+        private const int GasAlarmTest = 5;
+        private const int AlarmSilenced = 6;
+
+        public static AlarmDetails Read(VendorPayload p, bool? detected, params string[] prefixes)
         {
-            0x00 => (false, AlarmStateTokens.Normal, null, null, null),
-            0x01 => (true,  AlarmStateTokens.Critical, null, null, null),
-            0x02 => (true,  AlarmStateTokens.Critical, null, null, null),
-            0x03 => (false, AlarmStateTokens.Warning, null, null, null),
-            0x04 => (false, AlarmStateTokens.Warning, true, null, null),
-            0x05 => (false, AlarmStateTokens.Warning, true, null, null),
-            0x06 => (false, AlarmStateTokens.Normal, null, true, null),
-            0x07 => (false, AlarmStateTokens.Warning, null, null, true),
-            0x08 => (false, AlarmStateTokens.Warning, null, null, true),
-            _    => (code.Value != 0, null, null, null, null),
-        };
+            var alarmStatus = prefixes.Select(prefix => p.GetInt(prefix + ZWaveNotificationValues.AlarmStatusSuffix)).ToList();
+            var muted = AnyOf(alarmStatus.Select(status => status is { } code ? code == AlarmSilenced : (bool?)null));
+            var tested = AnyOf([
+                .. alarmStatus.Select(status => status is { } code ? code is SmokeAlarmTest or GasAlarmTest : (bool?)null),
+                .. prefixes.Select(prefix => p.GetToggle(prefix + ZWaveNotificationValues.TestSuffix))]);
+            var endOfLife = AnyOf(prefixes.Select(prefix => p.GetToggle(prefix + ZWaveNotificationValues.EndOfLifeSuffix)));
+            var fault = AnyOf([
+                .. prefixes.Select(prefix => p.GetToggle(prefix + ZWaveNotificationValues.InspectionSuffix)),
+                .. prefixes.Select(prefix => p.GetToggle(prefix + ZWaveNotificationValues.DustSuffix))]);
+
+            var state = detected == true ? AlarmStateTokens.Critical
+                : AnyOf(tested, endOfLife, fault) == true ? AlarmStateTokens.Warning
+                : AnyOf(detected, tested, endOfLife, fault, muted) is not null ? AlarmStateTokens.Normal
+                : null;
+            return new AlarmDetails(state, endOfLife, fault, muted);
+        }
     }
 }
