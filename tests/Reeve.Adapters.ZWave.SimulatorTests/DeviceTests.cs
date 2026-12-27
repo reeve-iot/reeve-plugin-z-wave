@@ -254,6 +254,18 @@ public sealed class DeviceTests(ZWaveSimulation simulation)
     }
 
     [Fact]
+    public async Task Values_without_a_mapping_never_replace_the_state_of_a_typed_device()
+    {
+        await simulation.StateAsync<LockDevice>(6, _ => true);
+        await simulation.StateAsync<SensorDevice>(17, _ => true);
+
+        simulation.Host.Services.DeviceEventSink.StateChanges
+            .Where(change => change.StateJson.Contains("rawCommandClass", StringComparison.Ordinal))
+            .Select(change => simulation.Discovered(int.Parse(change.DeviceSourceId.Split(':')[1])))
+            .Should().AllBeOfType<DiscoveredUnknownDevice>();
+    }
+
+    [Fact]
     public async Task A_node_without_a_mapped_command_class_is_an_unknown_device_with_raw_values()
     {
         await simulation.DiscoveredAsync<DiscoveredUnknownDevice>(19);

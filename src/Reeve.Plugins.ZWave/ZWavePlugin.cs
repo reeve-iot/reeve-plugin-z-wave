@@ -406,6 +406,8 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
         var mapped = ZWaveCommandClassMapper.TryMap(envelope, registered);
         if (mapped is null)
         {
+            if (registered is not (null or DiscoveredUnknownDevice)) return;
+
             _logger.Log(
                 _unmappedCommandClassesWarned.TryAdd((envelope.NodeId, envelope.CommandClass), 0) ? LogLevel.Warning : LogLevel.Debug,
                 "[ZWave:{InstanceId}] unmapped command class {CC} ({CCName}) for node {NodeId}, surfacing as RawValueChange",
