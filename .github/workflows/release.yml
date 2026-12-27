@@ -16,7 +16,7 @@ env:
   DOTNET_NOLOGO: "1"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_VERSION: 11.0.x
-  PLUGINDEV_VERSION: 1.1.0
+  PLUGINDEV_VERSION: 1.15.0
   ORAS_VERSION: 1.2.3
   ORAS_SHA256: b4efc97a91f471f323f193ea4b4d63d8ff443ca3aab514151a30751330852827
   PLUGIN_REPOSITORY: ghcr.io/reeve-iot/reeve-plugin-z-wave
@@ -135,10 +135,10 @@ jobs:
             --project src/Reeve.Plugins.ZWave/Reeve.Plugins.ZWave.csproj \
             --manifest "$RUNNER_TEMP/reeve-plugin.json" --out "$RUNNER_TEMP/pack-out" \
             --version "$version" --key "$key" --signed-by reeve
-          jq -e --arg v "$version" --arg d "$digest" --arg min "$(jq -r .minBackendVersion reeve-plugin.json)" '
+          jq -e --arg v "$version" --arg d "$digest" --arg min "$(jq -r .minSdkVersion reeve-plugin.json)" '
             .version == $v and .signedBy == "reeve"
             and .deployment.workloads[0].image.digest == $d
-            and (.builds | length > 0 and all(has("signature") and .minBackendVersion == $min))
+            and (.builds | length > 0 and all(has("signature") and .minSdkVersion == $min))
           ' "$RUNNER_TEMP/pack-out/reeve-plugin.json" > /dev/null || {
             echo "the packed manifest is not a signed $version build of image $digest"
             jq . "$RUNNER_TEMP/pack-out/reeve-plugin.json"

@@ -22,7 +22,7 @@ Serialize JSON through the assembly's source-generated context (`ZWavePluginJson
 `<EnableDynamicLoading>true</EnableDynamicLoading>` on the plugin project: without it the build emits no `.deps.json`,
 and Reeve cannot resolve the plugin's dependencies.
 
-A host refuses a plugin built against a newer SDK than its own. When you move `ReeveSdkVersion`, set `minBackendVersion`
+A host refuses a plugin built against a newer SDK than its own. When you move `ReeveSdkVersion`, set `minSdkVersion`
 in `reeve-plugin.json` and `PLUGINDEV_VERSION` in `.github/workflows/ci.yml` and `release.yml` to the same version, and
 release again. Renovate leaves the `Reeve.*` packages and the .NET major version to you.
 
@@ -53,7 +53,7 @@ reproduce, and a new Alpine package needs `tools/third-party-notices/alpine-lice
 provides and writes the release manifest and layer:
 
 ```bash
-dotnet tool install Reeve.PluginDev --version 1.1.0 --tool-path .reeve-tools
+dotnet tool install Reeve.PluginDev --version 1.15.0 --tool-path .reeve-tools
 .reeve-tools/reeve-plugindev pack --project src/Reeve.Plugins.ZWave/Reeve.Plugins.ZWave.csproj \
   --manifest reeve-plugin.json --out pack-out --version 0.0.0-dev --unsigned
 ```
@@ -112,7 +112,7 @@ The Release workflow (`.github/workflows/release.yml`) runs on that tag:
    When both images are built and the key is right, it writes the OCI image index that lists both images, stamps the
    index digest into a copy of `reeve-plugin.json`, and packs the plugin with `reeve-plugindev pack`, signed under the
    `reeve` signer label. It then checks that the packed manifest carries the version, the signer, the digest, a
-   signature on every build and the `minBackendVersion` floor.
+   signature on every build and the `minSdkVersion` floor.
 3. It extracts the `## [X.Y.Z]` section of `CHANGELOG.md` and fails when its heading has no date or the section is
    empty.
 4. When CI, the build and the notes have all passed, it pushes both images by digest, then that exact index as

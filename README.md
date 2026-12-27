@@ -14,7 +14,8 @@ Reeve deploys the adapter itself, from the `zwave-adapter` workload that the plu
 
 ## Requirements
 
-- Reeve 1.1.0 or later, with a workload provider (Kubernetes, Docker or Manual) for the adapter.
+- A Reeve host that provides SDK 1.15.0 or a later 1.x, with a workload provider (Kubernetes, Docker or Manual) for the
+  adapter.
 - A Z-Wave USB controller that zwave-js supports, attached to a `linux/amd64` or `linux/arm64` node. Use a stable
   `/dev/serial/by-id/...` path for it.
 - The adapter runs as root, because it opens the serial device. The plugin manifest declares this and Reeve asks for
