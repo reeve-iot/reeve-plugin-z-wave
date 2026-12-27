@@ -216,31 +216,25 @@ public sealed class ZWaveCommandTranslatorTests
     }
 
     [Fact]
-    public void Climate_typed_setpoint_absent_when_device_did_not_discover_that_setpoint_type()
+    public void A_setpoint_type_the_thermostat_does_not_have_is_refused()
     {
         var discovered = ClimateWith(
             target: new DiscoveredNumericFeature("setpoint", "Target Temperature", IsControllable: true, Unit: "°C"));
         var command = DeviceCommand.Single(
             DeviceType.Climate, DeviceCommandValue.Number("climate.heatingSetpoint", 19.0));
 
-        var wire = ZWaveCommandTranslator.Translate(command, discovered);
-
-        wire.Should().BeEmpty(
-            "a device that did not discover a Heating setpoint type has no vendor key for it, so it is not emitted");
+        FluentActions.Invoking(() => ZWaveCommandTranslator.Translate(command, discovered)).Should().Throw<InvalidOperationException>();
     }
 
     [Fact]
-    public void Climate_mode_absent_when_device_did_not_discover_mode()
+    public void A_mode_is_refused_by_a_thermostat_without_modes()
     {
         var discovered = ClimateWith(
             target: new DiscoveredNumericFeature("setpoint", "Target Temperature", IsControllable: true, Unit: "°C"));
         var command = DeviceCommand.Single(
             DeviceType.Climate, DeviceCommandValue.Enum("climate.mode", ClimateModeTokens.Heat));
 
-        var wire = ZWaveCommandTranslator.Translate(command, discovered);
-
-        wire.Should().NotContainKey("system_mode",
-            "a device that did not discover a mode feature has no vendor key for it, so it is not emitted");
+        FluentActions.Invoking(() => ZWaveCommandTranslator.Translate(command, discovered)).Should().Throw<InvalidOperationException>();
     }
 
     [Fact]
@@ -262,18 +256,21 @@ public sealed class ZWaveCommandTranslatorTests
         endpointCommand.Endpoint.Should().BeNull();
     }
 
-    [Fact]
-    public void Sensor_command_produces_empty_patch_no_controllable_capabilities()
+    public static TheoryData<TypedDiscoveredDevice, DeviceCommand> DevicesWithoutCommands => new()
     {
-        var discovered = new DiscoveredSensorDevice(
-            SourceId: "default:10", FriendlyName: "Sensor", SourceTopic: null,
-            Temperature: new DiscoveredNumericFeature("temperature", "Temperature", IsControllable: false, Unit: "°C"));
-        var command = DeviceCommand.Single(DeviceType.Sensor, DeviceCommandValue.Number("sensor.temperature", 21.0));
+        { new DiscoveredSensorDevice("default:10", "Sensor", null), DeviceCommand.Single(DeviceType.Sensor, DeviceCommandValue.Number("sensor.temperature", 21.0)) },
+        {
+            new DiscoveredLightDevice("default:10", "Dimmer", null, new DiscoveredToggleFeature("state", "State", IsControllable: false)),
+            DeviceCommand.Single(DeviceType.Light, DeviceCommandValue.Toggle("light.isOn", true))
+        },
+        { new DiscoveredUnknownDevice("default:10", "Blind", null), DeviceCommand.Single(DeviceType.Cover, DeviceCommandValue.Number("cover.position", 50)) },
+    };
 
-        var wire = ZWaveCommandTranslator.Translate(command, discovered);
-
-        wire.Should().BeEmpty("a sensor has no commandable vendor key, so the set-value patch is empty");
-    }
+    [Theory]
+    [MemberData(nameof(DevicesWithoutCommands))]
+    public void A_command_the_plugin_does_not_implement_is_refused(TypedDiscoveredDevice device, DeviceCommand command) =>
+        FluentActions.Invoking(() => ZWaveCommandTranslator.Translate(command, device))
+            .Should().Throw<InvalidOperationException>().WithMessage("*switches, door locks and thermostats*");
 
     [Fact]
     public void A_fahrenheit_thermostat_is_sent_its_setpoints_in_fahrenheit()

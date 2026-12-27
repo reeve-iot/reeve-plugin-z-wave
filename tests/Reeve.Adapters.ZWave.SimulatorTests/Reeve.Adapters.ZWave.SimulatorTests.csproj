@@ -33,6 +33,11 @@
     <AssemblyMetadata Include="SimulatedNetwork" Value="$(MSBuildThisFileDirectory)Simulator/network.cjs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\ChangeSignal.cs" LinkBase="Shared" />
+    <Compile Include="..\Shared\GatewayFrameSignal.cs" LinkBase="Shared" />
+  </ItemGroup>
+
   <Target Name="InstallZwaveJsBundle" BeforeTargets="Build"
           Inputs="$(ZwaveJsBundleSource)package.json;$(ZwaveJsBundleSource)package-lock.json" Outputs="$(ZwaveJsBundle)installed">
     <Copy SourceFiles="$(ZwaveJsBundleSource)package.json;$(ZwaveJsBundleSource)package-lock.json" DestinationFolder="$(ZwaveJsBundle)" />

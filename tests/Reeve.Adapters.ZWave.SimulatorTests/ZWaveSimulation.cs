@@ -3,7 +3,9 @@ using Reeve.Adapters.Protocol;
 using Reeve.Contracts;
 using Reeve.Contracts.Devices.Canonical;
 using Reeve.PluginAbstractions;
+using Reeve.PluginAbstractions.Diagnostics;
 using Reeve.PluginAuthoring.TestKit;
+using Reeve.Adapters.ZWave.TestSupport;
 using Xunit;
 
 namespace Reeve.Adapters.ZWave.SimulatorTests;
@@ -16,19 +18,45 @@ public sealed class SimulationCollection : ICollectionFixture<ZWaveSimulation>
 
 public sealed class ZWaveSimulation : IAsyncLifetime
 {
-    private const int LastInterviewedNode = 19;
+    private const int LastInterviewedNode = 23;
 
     private static readonly TimeSpan InterviewDeadline = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan StepDeadline = TimeSpan.FromSeconds(20);
 
-    private TaskCompletionSource _change = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ChangeSignal _changed = new();
+    private readonly int[] _nodes;
     private AdapterProcess? _adapter;
+
+    public ZWaveSimulation() : this([], new NetworkKeys())
+    {
+    }
+
+    private ZWaveSimulation(int[] nodes, NetworkKeys keys)
+    {
+        _nodes = nodes;
+        Keys = keys;
+    }
+
+    public static async Task<ZWaveSimulation> StartAsync(int[] nodes, NetworkKeys? keys = null)
+    {
+        var simulation = new ZWaveSimulation(nodes, keys ?? new NetworkKeys());
+        try
+        {
+            await simulation.StartAsync();
+            return simulation;
+        }
+        catch
+        {
+            await simulation.DisposeAsync();
+            throw;
+        }
+    }
 
     public SimulatedNetwork Network { get; private set; } = null!;
 
     public ReeveHost Host { get; private set; } = null!;
 
-    public NetworkKeys Keys { get; } = new();
+    public NetworkKeys Keys { get; }
 
     public IReadOnlyList<string> AdapterOutput => _adapter!.Output;
 
@@ -36,14 +64,21 @@ public sealed class ZWaveSimulation : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        using var deadline = new CancellationTokenSource(InterviewDeadline);
-        var workloadInstanceId = Guid.NewGuid();
-        Network = await SimulatedNetwork.StartAsync(SignalChange, deadline.Token);
-        Host = await ReeveHost.StartAsync(workloadInstanceId, SignalChange, deadline.Token);
-        _adapter = AdapterProcess.Start(Network.ControllerAddress, Host.GatewayUrl, workloadInstanceId, Keys);
-        await UntilAsync(() => Sink.StateChanges.FirstOrDefault(change => change.DeviceSourceId == SourceId(LastInterviewedNode)),
+        await StartAsync();
+        await UntilAsync(() => Sink.CanonicalStateChanges.FirstOrDefault(change => change.DeviceSourceId == SourceId(LastInterviewedNode)),
             "the interview of every node", InterviewDeadline);
     }
+
+    private async Task StartAsync()
+    {
+        using var deadline = new CancellationTokenSource(InterviewDeadline);
+        var workloadInstanceId = Guid.NewGuid();
+        Network = await SimulatedNetwork.StartAsync(_nodes, _changed.Raise, deadline.Token);
+        Host = await ReeveHost.StartAsync(workloadInstanceId, _changed.Raise, deadline.Token);
+        _adapter = AdapterProcess.Start(Network.ControllerAddress, Host.GatewayUrl, workloadInstanceId, Keys, _changed.Raise);
+    }
+
+    public Task StopAdapterAsync() => _adapter!.StopAsync();
 
     public static string SourceId(int node) => $"default:{node}";
 
@@ -70,34 +105,20 @@ public sealed class ZWaveSimulation : IAsyncLifetime
     public Task<NodeCommand> CommandAsync(int node, Func<NodeCommand, bool> expected) =>
         UntilAsync(() => Network.Commands.LastOrDefault(command => command.Node == node && expected(command)), $"the expected command at node {node}");
 
-    public Task<AdapterCommandResponse> AnswerToLastCommandAsync()
-    {
-        var command = Host.LastDispatchedCommand;
-        return UntilAsync(() => Host.Responses.FirstOrDefault(response => response.CorrelationId == command), $"the answer to command {command}");
-    }
+    public Task AvailabilityAsync(int node, bool online) =>
+        UntilAsync(() => Sink.AvailabilityChanges.LastOrDefault(change => change.DeviceSourceId == SourceId(node)) is { } change && change.Online == online ? change : null,
+            $"node {node} to be {(online ? "online" : "offline")}");
+
+    public Task<PluginHealthReport> HealthAsync(PluginHealthStatus status) =>
+        UntilAsync(() => Host.Plugin.GetHealth() is { } health && health.Status == status ? health : null, $"the plugin to be {status}");
+
+    public Task ControllerInclusionAsync(bool open, TimeSpan? within = null) =>
+        UntilAsync(() => Network.InclusionOpen == open ? Network : null, $"the controller to {(open ? "open" : "end")} inclusion", within ?? StepDeadline);
 
     public Task<T> UntilAsync<T>(Func<T?> read, string awaited) where T : class => UntilAsync(read, awaited, StepDeadline);
 
-    private async Task<T> UntilAsync<T>(Func<T?> read, string awaited, TimeSpan within) where T : class
-    {
-        using var deadline = new CancellationTokenSource(within);
-        while (true)
-        {
-            var change = Volatile.Read(ref _change).Task;
-            if (read() is { } value) return value;
-            try
-            {
-                await change.WaitAsync(deadline.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                throw new TimeoutException($"Waited in vain for {awaited}.\n{Transcript()}");
-            }
-        }
-    }
-
-    private void SignalChange() =>
-        Interlocked.Exchange(ref _change, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+    private Task<T> UntilAsync<T>(Func<T?> read, string awaited, TimeSpan within) where T : class =>
+        _changed.UntilAsync(read, () => $"{awaited}.\n{Transcript()}", within);
 
     private string Transcript()
     {
@@ -113,7 +134,6 @@ public sealed class ZWaveSimulation : IAsyncLifetime
 
     public async ValueTask DisposeAsync()
     {
-        if (Environment.GetEnvironmentVariable("DBG") is { } d) { File.WriteAllLines(d + "/adapter.out", _adapter!.Output); File.WriteAllLines(d + "/sim.out", Network.Output); File.WriteAllLines(d + "/frames.out", Host.Frames.Frames.Select(f => f.Type + " " + f.Envelope.DataKind + " " + f.Envelope.Payload)); }
         if (_adapter is not null) await _adapter.DisposeAsync();
         if (Host is not null) await Host.DisposeAsync();
         if (Network is not null) await Network.DisposeAsync();

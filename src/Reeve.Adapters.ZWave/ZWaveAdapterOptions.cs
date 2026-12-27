@@ -23,10 +23,40 @@ public sealed class ZWaveAdapterOptions
     public string? NetworkKeyS2AccessControl { get; set; }
 
     public bool NetworkKeysConfigured =>
-        IsValidHexKey(NetworkKeyS0) &&
-        IsValidHexKey(NetworkKeyS2Unauthenticated) &&
-        IsValidHexKey(NetworkKeyS2Authenticated) &&
-        IsValidHexKey(NetworkKeyS2AccessControl);
+        NamedNetworkKeys.All(key => !string.IsNullOrEmpty(key.Value)) && NetworkKeyError is null;
+
+    public string? NetworkKeyError
+    {
+        get
+        {
+            if (NamedNetworkKeys.All(key => string.IsNullOrEmpty(key.Value))) return null;
+
+            foreach (var (name, value) in NamedNetworkKeys)
+            {
+                if (string.IsNullOrEmpty(value))
+                {
+                    return $"The {name} is missing. Enter all four network keys, or none.";
+                }
+                if (!IsValidHexKey(value))
+                {
+                    return $"The {name} is not 32 hexadecimal characters.";
+                }
+            }
+
+            var repeated = NamedNetworkKeys.GroupBy(key => key.Value!, StringComparer.OrdinalIgnoreCase).FirstOrDefault(keys => keys.Count() > 1);
+            return repeated is null
+                ? null
+                : $"The {string.Join(" and the ", repeated.Select(key => key.Name))} are the same. Every network key must be different.";
+        }
+    }
+
+    private (string Name, string? Value)[] NamedNetworkKeys =>
+    [
+        ("S0 network key", NetworkKeyS0),
+        ("S2 Unauthenticated key", NetworkKeyS2Unauthenticated),
+        ("S2 Authenticated key", NetworkKeyS2Authenticated),
+        ("S2 Access Control key", NetworkKeyS2AccessControl),
+    ];
 
     public string GatewayUrl { get; set; } = string.Empty;
 
@@ -56,17 +86,5 @@ public sealed class ZWaveAdapterOptions
         public double SubprocessReadyTimeoutSeconds { get; set; } = 30;
     }
 
-    private static bool IsValidHexKey(string? value)
-    {
-        if (string.IsNullOrEmpty(value)) return false;
-        if (value.Length != 32) return false;
-        foreach (var c in value)
-        {
-            if (!IsHexDigit(c)) return false;
-        }
-        return true;
-    }
-
-    private static bool IsHexDigit(char c) =>
-        (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    private static bool IsValidHexKey(string value) => value.Length == 32 && value.All(char.IsAsciiHexDigit);
 }

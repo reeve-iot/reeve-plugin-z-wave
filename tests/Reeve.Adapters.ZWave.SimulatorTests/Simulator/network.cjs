@@ -32,7 +32,7 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 	];
 	const battery = () => supports(CommandClasses.Battery, 1);
 	const multilevelSensor = (sensors) => supports(CommandClasses["Multilevel Sensor"], 11, {
-		sensors: Object.fromEntries(sensors.map(([type, scale]) => [type, { supportedScales: [scale] }])),
+		sensors: Object.fromEntries(sensors.map(([type, ...supportedScales]) => [type, { supportedScales }])),
 		getValue: (type) => readings[type],
 	});
 	const notification = (notificationTypesAndEvents) =>
@@ -41,9 +41,15 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 		setpoints: Object.fromEntries(types.map(([type, defaultValue]) => [type, { minValue, maxValue, defaultValue, scale }])),
 	});
 	const thermostatMode = () => supports(CommandClasses["Thermostat Mode"], 3, { supportedModes: [0, 1, 2, 3, 6, 8] });
+	const consumed = { 0: 0.12, 2: 35, 4: 229.5, 5: 0.15 };
+	const produced = { 0: 0.95, 2: 3000 };
 	const meter = () => supports(CommandClasses.Meter, 4, {
 		meterType: 1, supportedScales: [0, 2, 4, 5], supportedRateTypes: [1], supportsReset: true,
-		getValue: (scale) => ({ 0: 0.12, 2: 35, 4: 229.5, 5: 0.15 })[scale],
+		getValue: (scale) => consumed[scale],
+	});
+	const bidirectionalMeter = () => supports(CommandClasses.Meter, 4, {
+		meterType: 1, supportedScales: [0, 2], supportedRateTypes: [1, 2], supportsReset: true,
+		getValue: (scale, rateType) => (rateType === 2 ? produced : consumed)[scale],
 	});
 	const doorLock = (support) => support(CommandClasses["Door Lock"], 4);
 	const userCode = (support) => support(CommandClasses["User Code"], 1, { numUsers: 2 });
@@ -168,14 +174,21 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 		}),
 		node(11, [notification({ [Notification.AccessControl]: [22, 23] }), battery()]),
 		node(12, [notification({ [Notification.Water]: [2] }), battery()]),
-		node(13, [notification({ [Notification.Smoke]: [2, 3, 4, 6, 7], [Notification.CarbonMonoxide]: [2, 5] }), battery()]),
+		node(13, [notification({ [Notification.Smoke]: [2, 3, 4, 6, 7], [Notification.CarbonMonoxide]: [2, 3, 5] }), battery()]),
 		node(14, [notification({ [Notification.Gas]: [2, 6] })]),
 		node(15, [notification({ [Notification.HomeMonitoring]: [2] })]),
 		node(16, [supports(CommandClasses["Binary Sensor"], 2, { supportedSensorTypes: [6, 8, 10, 12] })]),
 		node(17, [meter()]),
 		node(18, [supports(CommandClasses["Central Scene"], 3), battery()]),
 		node(19, [supports(CommandClasses["Sound Switch"], 2, { defaultToneId: 1, defaultVolume: 50, tones: [{ name: "Bell", duration: 2 }] })]),
+		node(20, [supports(CommandClasses["Binary Switch"], 2)]),
+		node(21, [bidirectionalMeter()]),
+		node(22, [supports(CommandClasses["Multi Channel"], 4)], {
+			endpoints: [1, 2].map(() => ({ commandClasses: [multilevelSensor([[Sensor.AirTemperature, 0]])] })),
+		}),
+		node(23, [multilevelSensor([[Sensor.AirTemperature, 0, 1]])]),
 	];
+	const simulatedNodes = (process.env.SIMULATED_NODES ?? "").split(",").filter(Boolean).map(Number);
 
 	const joining = {
 		"plain switch": (id) => ({ id, capabilities: { ...node(id, [supports(CommandClasses["Binary Switch"], 2)]).capabilities } }),
@@ -194,6 +207,7 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 
 	const send = async (controller, nodeId, endpoint, name, options) => {
 		const from = controller.nodes.get(nodeId);
+		if (options.eventParameters) options.eventParameters = Uint8Array.from(options.eventParameters);
 		let report = new cc[name]({ nodeId: controller.ownNodeId, endpointIndex: 0, ...options });
 		if (endpoint > 0) {
 			report = new cc.MultiChannelCCCommandEncapsulation({ nodeId: controller.ownNodeId, encapsulated: report, destination: 0 });
@@ -205,6 +219,9 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 	const operations = {
 		report: (controller, { node: nodeId, endpoint = 0, commandClass, options }) =>
 			send(controller, nodeId, endpoint, commandClass, options),
+		power: (controller, { node: nodeId, powered }) => {
+			controller.nodes.get(nodeId).autoAckControllerFrames = powered;
+		},
 		join: (controller, { node: nodeId, device }) => {
 			controller.nodePendingInclusion = {
 				...joining[device](nodeId),
@@ -251,16 +268,25 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 		},
 	};
 
+	const reportsItsInclusionMode = {
+		onHostMessage(controller, message) {
+			if (message instanceof AddNodeToNetworkRequest) {
+				emit({ event: "inclusion", open: message.addNodeType !== AddNodeType.Stop });
+			}
+			return false;
+		},
+	};
+
 	const placeholderKeysReplacedByTheKeyExchange = {
 		S2_AccessControl: randomBytes(16), S2_Authenticated: randomBytes(16), S2_Unauthenticated: randomBytes(16), S0_Legacy: randomBytes(16),
 	};
 
 	return {
 		controller: {
-			behaviors: [splitsTcpChunksIntoSerialFrames, answersAStopWithoutARunningInclusion],
+			behaviors: [reportsItsInclusionMode, splitsTcpChunksIntoSerialFrames, answersAStopWithoutARunningInclusion],
 			securityKeys: placeholderKeysReplacedByTheKeyExchange,
 		},
-		nodes,
+		nodes: simulatedNodes.length === 0 ? nodes : nodes.filter(({ id }) => simulatedNodes.includes(id)),
 		onInit(controller) {
 			createInterface({ input: process.stdin }).on("line", async (line) => {
 				const { id, operation, ...request } = JSON.parse(line);

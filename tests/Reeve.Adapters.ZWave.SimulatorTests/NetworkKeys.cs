@@ -12,6 +12,6 @@ public sealed class NetworkKeys
         "ZWave__NetworkKeyS2AccessControl",
     ];
 
-    public IReadOnlyDictionary<string, string> Variables { get; } =
+    public Dictionary<string, string> Variables { get; } =
         VariableNames.ToDictionary(name => name, _ => RandomNumberGenerator.GetHexString(32, lowercase: true));
 }

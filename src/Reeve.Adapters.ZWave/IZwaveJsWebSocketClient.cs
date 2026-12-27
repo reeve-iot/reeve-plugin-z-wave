@@ -9,6 +9,8 @@ public interface IZwaveJsWebSocketClient : IAsyncDisposable
     event Func<int, Task>? NodeRemoved;
     event Func<int, Task>? NodeInterviewCompleted;
     event Func<int, bool, Task>? NodeInterviewFailed;
+    event Func<int, bool, Task>? NodeReachabilityChanged;
+    event Func<NodeValueUnitEvent, Task>? NodeValueUnitReported;
     event Func<string, Task>? Disconnected;
     event Func<ZwaveJsInclusionEvent, Task>? InclusionProgress;
 

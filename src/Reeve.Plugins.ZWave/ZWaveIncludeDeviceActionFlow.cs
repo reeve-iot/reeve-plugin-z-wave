@@ -19,8 +19,6 @@ public sealed partial class ZWaveIncludeDeviceActionFlow : IInstanceActionFlow
     internal const string FieldPin = "Pin";
     internal const int PollIntervalMs = 1000;
 
-    private static readonly TimeSpan AdapterReplyTimeout = TimeSpan.FromSeconds(20);
-
     private readonly ZWavePlugin _plugin;
 
     public ZWaveIncludeDeviceActionFlow(ZWavePlugin plugin) => _plugin = plugin;
@@ -64,8 +62,11 @@ public sealed partial class ZWaveIncludeDeviceActionFlow : IInstanceActionFlow
         _ => new ConfigFlowResult.Error($"Unknown action flow step '{stepId}'."),
     };
 
-    public ValueTask OnFlowEndedAsync(string flowId, ConfigFlowEndReason reason, CancellationToken cancellationToken) =>
-        new(_plugin.SendInclusionControlAsync(new InclusionControl("stop_inclusion", FlowId: flowId), cancellationToken));
+    public async ValueTask OnFlowEndedAsync(string flowId, ConfigFlowEndReason reason, CancellationToken cancellationToken) =>
+        await StopInclusionAsync(flowId, cancellationToken);
+
+    private Task<InclusionReply> StopInclusionAsync(string flowId, CancellationToken ct) =>
+        _plugin.SendInclusionControlAndAwaitAsync(new InclusionControl("stop_inclusion", FlowId: flowId), ZWavePlugin.AdapterReplyTimeout, ct);
 
     private async Task<ConfigFlowResult> BeginAsync(
         IReadOnlyDictionary<string, object?> answers, InstanceActionContext context, CancellationToken ct)
@@ -77,7 +78,7 @@ public sealed partial class ZWaveIncludeDeviceActionFlow : IInstanceActionFlow
             return new ConfigFlowResult.Retry("Choose secure or insecure inclusion.");
         }
 
-        var reply = await _plugin.SendInclusionControlAndAwaitAsync(new InclusionControl("begin_inclusion", Strategy: strategy, FlowId: context.FlowId), AdapterReplyTimeout, ct);
+        var reply = await _plugin.SendInclusionControlAndAwaitAsync(new InclusionControl("begin_inclusion", Strategy: strategy, FlowId: context.FlowId), ZWavePlugin.AdapterReplyTimeout, ct);
         await context.HostServices.AuditSink.WriteAsync(
             "plugin.zwave.begin_inclusion",
             "Plugin",
@@ -96,7 +97,7 @@ public sealed partial class ZWaveIncludeDeviceActionFlow : IInstanceActionFlow
 
     private async Task<ConfigFlowResult> PollAsync(string flowId, CancellationToken ct)
     {
-        var reply = await _plugin.SendInclusionControlAndAwaitAsync(new InclusionControl("inclusion_status", FlowId: flowId), AdapterReplyTimeout, ct);
+        var reply = await _plugin.SendInclusionControlAndAwaitAsync(new InclusionControl("inclusion_status", FlowId: flowId), ZWavePlugin.AdapterReplyTimeout, ct);
         if (!reply.Success || reply.Status is null)
         {
             return await AbandonAsync(reply.Message, flowId, ct);
@@ -120,7 +121,7 @@ public sealed partial class ZWaveIncludeDeviceActionFlow : IInstanceActionFlow
             .Where(securityClass => answers.TryGetValue(GrantField(securityClass), out var value) && IsTrue(value))
             .ToList();
         var reply = await _plugin.SendInclusionControlAndAwaitAsync(
-            new InclusionControl("grant_security_classes", SecurityClasses: granted, ClientSideAuth: false, FlowId: flowId), AdapterReplyTimeout, ct);
+            new InclusionControl("grant_security_classes", SecurityClasses: granted, ClientSideAuth: false, FlowId: flowId), ZWavePlugin.AdapterReplyTimeout, ct);
         return reply.Success ? new ConfigFlowResult.NextStep(WaitStep()) : await AbandonAsync(reply.Message, flowId, ct);
     }
 
@@ -132,7 +133,7 @@ public sealed partial class ZWaveIncludeDeviceActionFlow : IInstanceActionFlow
             return new ConfigFlowResult.Retry("Enter the five-digit PIN, the first five digits of the DSK printed on the device.");
         }
 
-        var reply = await _plugin.SendInclusionControlAndAwaitAsync(new InclusionControl("validate_dsk_and_enter_pin", Pin: pin, FlowId: flowId), AdapterReplyTimeout, ct);
+        var reply = await _plugin.SendInclusionControlAndAwaitAsync(new InclusionControl("validate_dsk_and_enter_pin", Pin: pin, FlowId: flowId), ZWavePlugin.AdapterReplyTimeout, ct);
         return reply.Success ? new ConfigFlowResult.NextStep(WaitStep()) : await AbandonAsync(reply.Message, flowId, ct);
     }
 
@@ -140,7 +141,7 @@ public sealed partial class ZWaveIncludeDeviceActionFlow : IInstanceActionFlow
     {
         try
         {
-            await _plugin.SendInclusionControlAsync(new InclusionControl("stop_inclusion", FlowId: flowId), ct);
+            await StopInclusionAsync(flowId, ct);
         }
         catch (Exception)
         {
@@ -200,9 +201,9 @@ public sealed partial class ZWaveIncludeDeviceActionFlow : IInstanceActionFlow
             new PluginConfigField(
                 FieldPin,
                 "PIN (first five digits of the DSK)",
-                PluginConfigFieldType.Text,
+                PluginConfigFieldType.Password,
                 Required: true,
-                Sensitive: false,
+                Sensitive: true,
                 DefaultValue: null,
                 Description: "Usually underlined on the device label or its QR code sticker."),
         ],

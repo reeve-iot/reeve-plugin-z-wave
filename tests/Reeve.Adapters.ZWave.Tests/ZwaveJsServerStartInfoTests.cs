@@ -8,6 +8,14 @@ public sealed class ZwaveJsServerStartInfoTests
 {
     private const string SentinelKey = "DEADBEEFDEADBEEFDEADBEEFDEADBEEF";
 
+    private static readonly Dictionary<string, string> KeysByServerName = new()
+    {
+        ["S0_Legacy"] = SentinelKey,
+        ["S2_Unauthenticated"] = "0" + SentinelKey[1..],
+        ["S2_Authenticated"] = "1" + SentinelKey[1..],
+        ["S2_AccessControl"] = "2" + SentinelKey[1..],
+    };
+
     private static readonly string[] OptionsTheBundledServerAccepts =
         ["config", "mock-driver", "port", "host", "disable-dns-sd", "reconnect"];
 
@@ -20,10 +28,10 @@ public sealed class ZwaveJsServerStartInfoTests
         ZwaveJsServerEntryPoint = "/opt/zwave-js-server/bin/server.js",
         ZwaveJsServerPort = 3000,
         CacheDirectory = "/var/lib/zwave-js",
-        NetworkKeyS0 = withKeys ? SentinelKey : null,
-        NetworkKeyS2Unauthenticated = withKeys ? SentinelKey : null,
-        NetworkKeyS2Authenticated = withKeys ? SentinelKey : null,
-        NetworkKeyS2AccessControl = withKeys ? SentinelKey : null,
+        NetworkKeyS0 = withKeys ? KeysByServerName["S0_Legacy"] : null,
+        NetworkKeyS2Unauthenticated = withKeys ? KeysByServerName["S2_Unauthenticated"] : null,
+        NetworkKeyS2Authenticated = withKeys ? KeysByServerName["S2_Authenticated"] : null,
+        NetworkKeyS2AccessControl = withKeys ? KeysByServerName["S2_AccessControl"] : null,
     };
 
     [Theory]
@@ -76,7 +84,7 @@ public sealed class ZwaveJsServerStartInfoTests
         {
             var envName = Regex.Match(source, keyName + @": process\.env\.([A-Z0-9_]+)").Groups[1].Value;
             psi.Environment.Should().ContainKey(envName, $"securityKeys.{keyName} is read from the environment");
-            psi.Environment[envName].Should().Be(SentinelKey);
+            psi.Environment[envName].Should().Be(KeysByServerName[keyName]);
         }
     }
 

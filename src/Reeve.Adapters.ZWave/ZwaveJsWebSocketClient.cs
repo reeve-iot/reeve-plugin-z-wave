@@ -35,6 +35,8 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public event Func<int, Task>? NodeRemoved;
     public event Func<int, Task>? NodeInterviewCompleted;
     public event Func<int, bool, Task>? NodeInterviewFailed;
+    public event Func<int, bool, Task>? NodeReachabilityChanged;
+    public event Func<NodeValueUnitEvent, Task>? NodeValueUnitReported;
     public event Func<string, Task>? Disconnected;
 
     public async Task ConnectAsync(Uri endpoint, CancellationToken cancellationToken)
@@ -192,6 +194,11 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
             timeoutCts.CancelAfter(timeout);
             return await tcs.Task.WaitAsync(timeoutCts.Token);
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new ZwaveJsProtocolException(
+                $"zwave-js did not answer within {timeout.TotalSeconds:0} s.", Contracts.ZwaveErrorCodes.CommandTimedOut);
+        }
         finally
         {
             _pending.TryRemove(messageId, out _);
@@ -293,6 +300,19 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
             case "value notification":
                 await RaiseNodeValueUpdatedAsync(eventObj, isMomentary: true);
                 break;
+            case "notification":
+                await RaiseLowBatteryAsync(eventObj);
+                break;
+            case "metadata updated":
+                await RaiseNodeValueUnitAsync(eventObj);
+                break;
+            case "dead":
+            case "alive":
+                if (eventObj["nodeId"]?.GetValue<int>() is int changedNodeId && NodeReachabilityChanged is not null)
+                {
+                    await NodeReachabilityChanged.Invoke(changedNodeId, eventName == "alive");
+                }
+                break;
             case "node added":
                 await RaiseNodeAddedAsync(eventObj);
                 break;
@@ -356,6 +376,31 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         await NodeValueUpdated.Invoke(new NodeValueUpdatedEvent(nodeId, descriptor, isMomentary));
     }
 
+    private async Task RaiseLowBatteryAsync(JsonObject eventObj)
+    {
+        if (NodeValueUpdated is null || eventObj["nodeId"]?.GetValue<int>() is not int nodeId) return;
+        if (eventObj["ccId"]?.GetValue<int>() != BatteryCommandClass || ReadLooseString((eventObj["args"] as JsonObject)?["eventType"]) != "battery low") return;
+
+        await NodeValueUpdated.Invoke(new NodeValueUpdatedEvent(nodeId, new NodeValueDescriptor(
+            BatteryCommandClass, "Battery", "isLow", PropertyKey: null, eventObj["endpointIndex"]?.GetValue<int>(), NewValue: true, PrevValue: null)));
+    }
+
+    private const int BatteryCommandClass = 0x80;
+
+    private async Task RaiseNodeValueUnitAsync(JsonObject eventObj)
+    {
+        if (NodeValueUnitReported is null || eventObj["nodeId"]?.GetValue<int>() is not int nodeId) return;
+        if (eventObj["args"] is not JsonObject args || args["metadata"] is not JsonObject metadata) return;
+
+        await NodeValueUnitReported.Invoke(new NodeValueUnitEvent(
+            nodeId,
+            CommandClass: args["commandClass"]?.GetValue<int>() ?? 0,
+            Property: ReadLooseString(args["property"]) ?? string.Empty,
+            PropertyKey: ReadLooseString(args["propertyKey"]),
+            Endpoint: args["endpoint"]?.GetValue<int>(),
+            Unit: metadata["unit"]?.GetValue<string>()));
+    }
+
     private async Task RaiseNodeAddedAsync(JsonObject eventObj)
     {
         var nodeObj = eventObj["node"] as JsonObject ?? eventObj;
@@ -394,7 +439,7 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     private static NodeInfo? ParseNodeInfo(JsonObject nodeObj, int? fallbackNodeId = null)
     {
         var nodeId = nodeObj["nodeId"]?.GetValue<int>() ?? fallbackNodeId ?? -1;
-        if (nodeId < 0) return null;
+        if (nodeId < 0 || ReadBool(nodeObj["isControllerNode"]) == true) return null;
 
         var endpointLabels = new Dictionary<int, string>();
         if (nodeObj["endpoints"] is JsonArray endpointsArray)
@@ -443,15 +488,16 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
             ProductId: ReadHexId(nodeObj["productId"]),
             ProductType: ReadHexId(nodeObj["productType"]),
             DeviceClass: ((nodeObj["deviceClass"] as JsonObject)?["generic"] as JsonObject)?["label"]?.GetValue<string>(),
-            Values: values);
+            Values: values,
+            IsDead: nodeObj["status"] is JsonValue status && status.TryGetValue<int>(out var statusCode) && statusCode == DeadNodeStatus);
     }
 
-    // zwave-js marks user codes, admin codes and credentials secret in their metadata; the command class check also
-    // covers a value whose metadata did not come along.
     private static bool IsSecretValue(JsonObject value, JsonObject? metadata) =>
         (value["commandClass"] is JsonValue commandClass && commandClass.TryGetValue<int>(out var id)
-            && Reeve.Adapters.ZWave.Contracts.ZWaveSecretCommandClasses.Ids.Contains(id))
+            && Contracts.ZWaveSecretCommandClasses.Ids.Contains(id))
         || (metadata?["secret"] is JsonValue secret && secret.TryGetValue<bool>(out var isSecret) && isSecret);
+
+    private const int DeadNodeStatus = 3;
 
     private static string? ReadHexId(JsonNode? node) =>
         node is JsonValue v && v.TryGetValue<int>(out var id)

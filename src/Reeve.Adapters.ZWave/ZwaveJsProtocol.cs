@@ -154,7 +154,16 @@ public sealed record NodeInfo(
     string? ProductId,
     string? ProductType,
     string? DeviceClass,
-    IReadOnlyList<NodeValueInfo>? Values);
+    IReadOnlyList<NodeValueInfo>? Values,
+    bool IsDead = false);
+
+public sealed record NodeValueUnitEvent(
+    int NodeId,
+    int CommandClass,
+    string Property,
+    string? PropertyKey,
+    int? Endpoint,
+    string? Unit);
 
 public sealed record NodeValueInfo(
     int CommandClass,

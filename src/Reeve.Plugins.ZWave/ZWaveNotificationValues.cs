@@ -17,7 +17,7 @@ internal static class ZWaveNotificationValues
     internal const string GasPrefix = "gas";
 
     internal const string AlarmStatusSuffix = "_alarm_status";
-    internal const string TestSuffix = "_test";
+    internal const string TestFailedSuffix = "_test_failed";
     internal const string EndOfLifeSuffix = "_end_of_life";
     internal const string InspectionSuffix = "_inspection_due";
     internal const string DustSuffix = "_dust";
@@ -26,6 +26,8 @@ internal static class ZWaveNotificationValues
     private const int OpenInRegularPosition = 0x1600;
     private const int OpenInTiltPosition = 0x1601;
     private const int WindowOrDoorClosed = 23;
+    private const int TestPassed = 1;
+    private const int TestFailed = 2;
 
     private static readonly IReadOnlyDictionary<string, string> KeysByNotificationValue =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -36,7 +38,7 @@ internal static class ZWaveNotificationValues
             [Id("Smoke Alarm", "Periodic inspection status")] = SmokePrefix + InspectionSuffix,
             [Id("Smoke Alarm", "Dust in device status")] = SmokePrefix + DustSuffix,
             [Id("CO Alarm", "Sensor status")] = CarbonMonoxide,
-            [Id("CO Alarm", "Test status")] = CarbonMonoxidePrefix + TestSuffix,
+            [Id("CO Alarm", "Test status")] = CarbonMonoxidePrefix + TestFailedSuffix,
             [Id("CO Alarm", "Alarm status")] = CarbonMonoxidePrefix + AlarmStatusSuffix,
             [Id("CO Alarm", "Maintenance status")] = CarbonMonoxidePrefix + EndOfLifeSuffix,
             [Id("CO Alarm", "Periodic inspection status")] = CarbonMonoxidePrefix + InspectionSuffix,
@@ -67,6 +69,12 @@ internal static class ZWaveNotificationValues
     {
         _ when code is null => null,
         _ when key.EndsWith(AlarmStatusSuffix, StringComparison.Ordinal) => code,
+        _ when key.EndsWith(TestFailedSuffix, StringComparison.Ordinal) => code switch
+        {
+            TestPassed => false,
+            TestFailed => true,
+            _ => null,
+        },
         Contact => code switch
         {
             WindowOrDoorOpen or OpenInRegularPosition or OpenInTiltPosition => true,

@@ -4,6 +4,7 @@ using Reeve.Adapters.Protocol.MockGateway;
 using Reeve.Adapters.Protocol.Session;
 using Reeve.PluginAbstractions;
 using Reeve.PluginAuthoring.TestKit;
+using Reeve.Adapters.ZWave.TestSupport;
 
 namespace Reeve.Adapters.ZWave.SimulatorTests;
 
@@ -11,14 +12,13 @@ public sealed class ReeveHost : IWorkloadCommandSender, IAsyncDisposable
 {
     private const string AdapterWorkloadId = "zwave-adapter";
 
-    private static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(20);
-
     private readonly KestrelMockGateway _gateway;
     private readonly PluginHarness _harness = new();
     private readonly CancellationTokenSource _stopping = new();
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<AdapterCommandResponse>> _awaited = new();
     private readonly ConcurrentQueue<AdapterCommandResponse> _responses = new();
     private readonly Action _changed;
+    private readonly SemaphoreSlim _recorded = new(0);
     private Task _delivery = Task.CompletedTask;
 
     private ReeveHost(KestrelMockGateway gateway, Action changed)
@@ -39,12 +39,13 @@ public sealed class ReeveHost : IWorkloadCommandSender, IAsyncDisposable
 
     public IReadOnlyList<AdapterCommandResponse> Responses => _responses.ToArray();
 
-    public Guid LastDispatchedCommand { get; private set; }
-
     public static async Task<ReeveHost> StartAsync(Guid workloadInstanceId, Action changed, CancellationToken cancellationToken)
     {
-        var gateway = await KestrelMockGateway.StartAsync(new MockGatewayOptions { ExpectedInstanceId = workloadInstanceId });
-        var host = new ReeveHost(gateway, changed);
+        ReeveHost? host = null;
+        var frames = new GatewayFrameSignal(() => host!._recorded.Release());
+        var gateway = await KestrelMockGateway.StartAsync(new MockGatewayOptions { ExpectedInstanceId = workloadInstanceId }, frames.Timestamp);
+        host = new ReeveHost(gateway, changed);
+        frames.Observe(gateway.Recorder);
         host.Services.With<IWorkloadCommandSender>(host);
         host.Plugin = await host._harness.StartAsync(
             BuildOutput.PluginAssembly, new Dictionary<string, string> { ["AdapterInstanceId"] = "default" }, host.Services, cancellationToken: cancellationToken);
@@ -57,7 +58,6 @@ public sealed class ReeveHost : IWorkloadCommandSender, IAsyncDisposable
     public async ValueTask<WorkloadCommandDispatch> SendAdapterCommandAsync(string workloadId, AdapterCommand command, CancellationToken ct = default)
     {
         if (workloadId != AdapterWorkloadId) return WorkloadCommandDispatch.NoTarget;
-        LastDispatchedCommand = command.CorrelationId;
         await _gateway.SendCommandAsync(command, ct);
         return new WorkloadCommandDispatch(WorkloadCommandDispatchOutcome.Delivered, 1, 1, 0);
     }
@@ -85,11 +85,11 @@ public sealed class ReeveHost : IWorkloadCommandSender, IAsyncDisposable
     {
         var ingestor = (IAdapterTelemetryIngestor)Plugin;
         var delivered = 0;
-        using var timer = new PeriodicTimer(FrameInterval);
         try
         {
-            while (await timer.WaitForNextTickAsync(cancellationToken))
+            while (true)
             {
+                await _recorded.WaitAsync(cancellationToken);
                 var frames = Frames.Frames;
                 for (; delivered < frames.Count; delivered++)
                 {

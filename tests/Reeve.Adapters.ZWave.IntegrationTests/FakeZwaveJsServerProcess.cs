@@ -12,6 +12,7 @@ public sealed class FakeZwaveJsServerProcess : IZwaveJsServerProcess
 
     public int? Id { get; }
     public bool IsRunning => _started && !_stopped && !_exitedTcs.Task.IsCompleted;
+    public string? FailureCause { get; init; }
     public Task<int> ExitedTask => _exitedTcs.Task;
 
     public FakeZwaveJsServerProcess()

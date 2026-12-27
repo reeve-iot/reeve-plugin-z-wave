@@ -350,8 +350,8 @@ public sealed class ObservationTests
         public static Replica Create()
         {
             var sender = Substitute.For<IWorkloadCommandSender>();
-            sender.SendAdapterCommandAsync(Arg.Any<string>(), Arg.Any<AdapterCommand>(), Arg.Any<CancellationToken>())
-                .Returns(new ValueTask<WorkloadCommandDispatch>(new WorkloadCommandDispatch(WorkloadCommandDispatchOutcome.Delivered, 1, 1, 0)));
+            sender.SendAdapterCommandAndAwaitAsync(Arg.Any<string>(), Arg.Any<AdapterCommand>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+                .Returns(WorkloadCommandAwaitResult.Completed(new AdapterCommandResponse(Guid.Empty, true)));
             var events = Substitute.For<IDeviceEventSink>();
             var host = Substitute.For<IPluginHostServices>();
             host.DeviceEvents.Returns(events);
@@ -364,7 +364,7 @@ public sealed class ObservationTests
 
         public List<string> SentPayloads() =>
             Sender.ReceivedCalls()
-                .Where(c => c.GetMethodInfo().Name == nameof(IWorkloadCommandSender.SendAdapterCommandAsync))
+                .Where(c => c.GetMethodInfo().Name == nameof(IWorkloadCommandSender.SendAdapterCommandAndAwaitAsync))
                 .Select(c => (AdapterCommand)c.GetArguments()[1]!)
                 .Select(c => JsonSerializer.Deserialize<ZwaveCommandEnvelope>(c.PayloadJson!)! with { CorrelationId = Guid.Empty })
                 .Select(e => JsonSerializer.Serialize(e))

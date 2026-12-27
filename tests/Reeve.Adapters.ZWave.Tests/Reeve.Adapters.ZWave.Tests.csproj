@@ -14,6 +14,7 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <PackageReference Include="AwesomeAssertions" Version="9.6.0" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
     <PackageReference Include="NSubstitute" Version="6.2.0" />
   </ItemGroup>
 
@@ -23,6 +24,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Reeve.Adapters.ZWave\Reeve.Adapters.ZWave.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\ChangeSignal.cs" LinkBase="Shared" />
+    <Compile Include="..\Shared\SessionTestGateway.cs" LinkBase="Shared" />
   </ItemGroup>
 
 </Project>

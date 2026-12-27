@@ -19,6 +19,12 @@ public sealed partial class ZWavePlugin
     {
         ArgumentNullException.ThrowIfNull(message);
 
+        if (ReadFlag(message, ZWaveStateTelemetryKeys.ControllerReady) is { } controllerReady)
+        {
+            return ProcessControllerReportAsync(new ControllerReport(controllerReady,
+                message.Telemetry.TryGetValue(ZWaveStateTelemetryKeys.ControllerError, out var error) ? error?.ToString() : null));
+        }
+
         if (!TryParseSourceId(message.ExternalId, out var nodeId))
         {
             _logger.LogDebug(
@@ -30,6 +36,11 @@ public sealed partial class ZWavePlugin
         if (message.Telemetry?.ContainsKey(ZWaveStateTelemetryKeys.NodeRemoved) == true)
         {
             return ProcessNodeRemovedAsync(nodeId);
+        }
+
+        if (ReadFlag(message, ZWaveStateTelemetryKeys.NodeReachable) is { } reachable)
+        {
+            return _hostServices.DeviceEvents.DeviceAvailabilityChangedAsync(BuildSourceId(nodeId), reachable, CancellationToken.None);
         }
 
         var telemetryJson = JsonSerializer.Serialize(message.Telemetry!, ZWavePluginJson.Default.IDictionaryStringObject);
@@ -50,6 +61,17 @@ public sealed partial class ZWavePlugin
 
         return ProcessValueUpdateAsync(JsonSerializer.Serialize(envelope, ZWavePluginJson.Default.ZwaveValueUpdateEnvelope));
     }
+
+    private static bool? ReadFlag(DeviceStateMessage message, string key) =>
+        message.Telemetry is not null && message.Telemetry.TryGetValue(key, out var value)
+            ? value switch
+            {
+                bool flag => flag,
+                JsonElement { ValueKind: JsonValueKind.True } => true,
+                JsonElement { ValueKind: JsonValueKind.False } => false,
+                _ => null,
+            }
+            : null;
 
     public Task IngestDiscoveredDeviceAsync(DiscoveredDeviceMessage message, CancellationToken cancellationToken = default)
     {

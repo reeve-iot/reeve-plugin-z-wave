@@ -28,15 +28,15 @@ public sealed class InclusionTests(ZWaveSimulation simulation)
 
     private async Task<ConfigFlowResult> PollAsync(string flowId, string stepId)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
-        while (await timer.WaitForNextTickAsync(deadline.Token))
+        while (true)
         {
-            var result = await SubmitAsync(flowId, stepId);
-            if (result is not ConfigFlowResult.Poll) return result;
+            var seen = InclusionPhases;
+            if (await SubmitAsync(flowId, stepId) is var result and not ConfigFlowResult.Poll) return result;
+            await simulation.UntilAsync(() => InclusionPhases > seen ? simulation : null, "the next phase of the inclusion");
         }
-        throw new TimeoutException();
     }
+
+    private int InclusionPhases => simulation.AdapterOutput.Count(line => line.Contains("Inclusion moved to", StringComparison.Ordinal));
 
     private static ConfigFlowStep NextStep(ConfigFlowResult result) =>
         result.Should().BeOfType<ConfigFlowResult.NextStep>("the flow answered {0}", result).Subject.Step;
@@ -100,10 +100,8 @@ public sealed class InclusionTests(ZWaveSimulation simulation)
         (await SubmitAsync("cancelled", waiting.Id)).Should().BeOfType<ConfigFlowResult.Poll>();
         (await SubmitAsync("competing", Flow.StartStep.Id, new() { ["Strategy"] = "Insecure" })).Should().BeOfType<ConfigFlowResult.Error>();
 
-        await Flow.OnFlowEndedAsync("cancelled", ConfigFlowEndReason.Aborted, CancellationToken.None);
-        (await simulation.AnswerToLastCommandAsync()).Success.Should().BeTrue();
-
         const int node = 42;
+        await Flow.OnFlowEndedAsync("cancelled", ConfigFlowEndReason.Aborted, CancellationToken.None);
         await simulation.Network.PrepareToJoinAsync(node, "plain switch");
         waiting = NextStep(await SubmitAsync("next", Flow.StartStep.Id, new() { ["Strategy"] = "Insecure" }));
         (await PollAsync("next", waiting.Id)).Should().BeOfType<ConfigFlowResult.Finish>().Which.FinalConfig["NodeId"].Should().Be(node);

@@ -130,7 +130,7 @@
             "name": "serialPort",
             "type": "devicePath",
             "displayName": "Serial port",
-            "description": "Path to the Z-Wave controller (USB stick).",
+            "description": "Path to the Z-Wave controller (USB stick), under /dev.",
             "required": true,
             "hint": "e.g. /dev/serial/by-id/usb-Zooz_800..."
           },
@@ -138,7 +138,7 @@
             "name": "s0Legacy",
             "type": "password",
             "displayName": "S0 network key",
-            "description": "32 hexadecimal characters. Secure inclusion needs all four keys.",
+            "description": "32 hexadecimal characters. Enter all four keys, each different, or none. Secure inclusion needs them.",
             "required": false,
             "section": "Security keys"
           },
@@ -146,7 +146,7 @@
             "name": "s2Unauthenticated",
             "type": "password",
             "displayName": "S2 Unauthenticated key",
-            "description": "32 hexadecimal characters. Secure inclusion needs all four keys.",
+            "description": "32 hexadecimal characters. Enter all four keys, each different, or none. Secure inclusion needs them.",
             "required": false,
             "section": "Security keys"
           },
@@ -154,7 +154,7 @@
             "name": "s2Authenticated",
             "type": "password",
             "displayName": "S2 Authenticated key",
-            "description": "32 hexadecimal characters. Secure inclusion needs all four keys.",
+            "description": "32 hexadecimal characters. Enter all four keys, each different, or none. Secure inclusion needs them.",
             "required": false,
             "section": "Security keys"
           },
@@ -162,7 +162,7 @@
             "name": "s2AccessControl",
             "type": "password",
             "displayName": "S2 Access Control key",
-            "description": "32 hexadecimal characters. Secure inclusion needs all four keys.",
+            "description": "32 hexadecimal characters. Enter all four keys, each different, or none. Secure inclusion needs them.",
             "required": false,
             "section": "Security keys"
           }

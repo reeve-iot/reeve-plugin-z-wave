@@ -1,12 +1,13 @@
 using System.Globalization;
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 using Reeve.Adapters.Protocol.Session.Client;
 
 namespace Reeve.Adapters.ZWave;
 
-internal sealed class ZwaveJsServerProcess : IZwaveJsServerProcess
+internal sealed partial class ZwaveJsServerProcess : IZwaveJsServerProcess
 {
     private const string NodeExecutable = "node";
 
@@ -15,6 +16,7 @@ internal sealed class ZwaveJsServerProcess : IZwaveJsServerProcess
     private readonly TaskCompletionSource<int> _exitedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private Process? _process;
+    private volatile string? _failureCause;
 
     public ZwaveJsServerProcess(
         ZWaveAdapterOptions options,
@@ -27,6 +29,8 @@ internal sealed class ZwaveJsServerProcess : IZwaveJsServerProcess
     public int? Id => _process?.Id;
 
     public bool IsRunning => _process is { HasExited: false };
+
+    public string? FailureCause => _failureCause;
 
     public Task<int> ExitedTask => _exitedTcs.Task;
 
@@ -45,21 +49,9 @@ internal sealed class ZwaveJsServerProcess : IZwaveJsServerProcess
 
         var psi = BuildStartInfo(_options, NodeExecutable);
 
-        _process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        _process.Exited += (_, _) =>
-        {
-            try
-            {
-                _exitedTcs.TrySetResult(_process.ExitCode);
-            }
-            catch
-            {
-                _exitedTcs.TrySetResult(-1);
-            }
-        };
-
-        _process.OutputDataReceived += (_, e) => ForwardOutputLine(_logger, fromStandardError: false, e.Data);
-        _process.ErrorDataReceived += (_, e) => ForwardOutputLine(_logger, fromStandardError: true, e.Data);
+        _process = new Process { StartInfo = psi };
+        _process.OutputDataReceived += (_, e) => ReceiveOutputLine(fromStandardError: false, e.Data);
+        _process.ErrorDataReceived += (_, e) => ReceiveOutputLine(fromStandardError: true, e.Data);
 
         if (!_process.Start())
         {
@@ -68,6 +60,7 @@ internal sealed class ZwaveJsServerProcess : IZwaveJsServerProcess
 
         _process.BeginOutputReadLine();
         _process.BeginErrorReadLine();
+        _ = CompleteAfterExitAsync(_process);
 
         _logger.LogInformation(
             "zwave-js-server subprocess started pid={Pid} port={Port} network_keys_configured={KeysConfigured}",
@@ -75,6 +68,31 @@ internal sealed class ZwaveJsServerProcess : IZwaveJsServerProcess
 
         return Task.CompletedTask;
     }
+
+    private async Task CompleteAfterExitAsync(Process process)
+    {
+        try
+        {
+            await process.WaitForExitAsync();
+            _exitedTcs.TrySetResult(process.ExitCode);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            _exitedTcs.TrySetResult(-1);
+        }
+    }
+
+    private void ReceiveOutputLine(bool fromStandardError, string? line)
+    {
+        if (FailureCauseIn(line) is { } cause) _failureCause = cause;
+        ForwardOutputLine(_logger, fromStandardError, line);
+    }
+
+    internal static string? FailureCauseIn(string? line) =>
+        line is not null && ThrownZwaveError().Match(line) is { Success: true } thrown ? thrown.Groups[1].Value : null;
+
+    [GeneratedRegex(@"^ZWaveError: (.+)$")]
+    private static partial Regex ThrownZwaveError();
 
     internal const string LoopbackHost = "127.0.0.1";
 
@@ -128,10 +146,6 @@ internal sealed class ZwaveJsServerProcess : IZwaveJsServerProcess
 
     internal const string NetworkKeyVariablePrefix = "ZWave__NetworkKey";
 
-    // The child inherits the adapter's whole environment. zwave-js-server needs neither the gateway credential nor the
-    // adapter's own copies of the network keys (it gets the keys under its own names below), so they are left out of
-    // its environment, where its logs, crash reports or a dependency could pick them up. This is not isolation: the
-    // child runs as the adapter's user and can still read the adapter's environment through /proc.
     internal static void RemoveInheritedSecrets(IDictionary<string, string?> environment)
     {
         foreach (var name in environment.Keys.Where(IsInheritedSecret).ToList())

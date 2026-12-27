@@ -15,8 +15,8 @@ public sealed class EndpointChannelTests
     private const string AdapterId = "a";
     private static readonly IReadOnlyList<ZwaveNodeValueDescriptor> TwoEndpoints =
     [
-        new("Switch Binary", 0x25, 1, "currentValue", null, "Left", null, true, false),
-        new("Switch Binary", 0x25, 2, "currentValue", null, "Right", null, true, false)
+        new("Switch Binary", 0x25, 1, "currentValue", null, "Remaining duration", null, true, false, EndpointLabel: "Left"),
+        new("Switch Binary", 0x25, 2, "currentValue", null, "Remaining duration", null, true, false, EndpointLabel: "Right")
     ];
 
     [Fact]
@@ -100,9 +100,9 @@ public sealed class EndpointChannelTests
     }
 
     [Fact]
-    public void Generic_zwave_value_labels_do_not_name_channels()
+    public void A_value_label_does_not_name_a_channel()
     {
-        var generic = TwoEndpoints.Select(v => v with { Label = "Current value" }).ToArray();
+        var generic = TwoEndpoints.Select(v => v with { EndpointLabel = null }).ToArray();
 
         var discovered = (DiscoveredSwitchDevice)ZWaveCommandClassMapper.ClassifyDiscoveredDevice("a:2", "Double", generic);
 
@@ -112,7 +112,7 @@ public sealed class EndpointChannelTests
     [Fact]
     public void Endpoint_label_names_the_channel()
     {
-        var labelled = new[] { TwoEndpoints[0] with { Label = "Current value", EndpointLabel = "Kitchen" }, TwoEndpoints[1] with { Label = "Current value" } };
+        var labelled = new[] { TwoEndpoints[0] with { EndpointLabel = "Kitchen" }, TwoEndpoints[1] with { EndpointLabel = null } };
 
         var discovered = (DiscoveredSwitchDevice)ZWaveCommandClassMapper.ClassifyDiscoveredDevice("a:2", "Double", labelled);
 
@@ -149,8 +149,8 @@ public sealed class EndpointChannelTests
     {
         var sink = CreateSink();
         var sender = Substitute.For<IWorkloadCommandSender>();
-        sender.SendAdapterCommandAsync(Arg.Any<string>(), Arg.Any<AdapterCommand>(), Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<WorkloadCommandDispatch>(new WorkloadCommandDispatch(WorkloadCommandDispatchOutcome.Delivered, 1, 1, 0)));
+        sender.SendAdapterCommandAndAwaitAsync(Arg.Any<string>(), Arg.Any<AdapterCommand>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(WorkloadCommandAwaitResult.Completed(new AdapterCommandResponse(Guid.Empty, true)));
         var host = Substitute.For<IPluginHostServices>();
         host.DeviceEvents.Returns(sink);
         host.Logger.Returns(NullLogger.Instance);
@@ -162,7 +162,7 @@ public sealed class EndpointChannelTests
             new DeviceCommand(DeviceType.Switch, [DeviceCommandValue.Toggle("switch.channels[2].isOn", true)]), CancellationToken.None);
 
         var sent = (AdapterCommand)sender.ReceivedCalls()
-            .Single(call => call.GetMethodInfo().Name == nameof(IWorkloadCommandSender.SendAdapterCommandAsync)).GetArguments()[1]!;
+            .Single(call => call.GetMethodInfo().Name == nameof(IWorkloadCommandSender.SendAdapterCommandAndAwaitAsync)).GetArguments()[1]!;
         JsonSerializer.Deserialize<ZwaveCommandEnvelope>(sent.PayloadJson!)!.Endpoint.Should().Be(2);
     }
 
@@ -265,7 +265,7 @@ public sealed class EndpointChannelTests
             .Returns(new ValueTask<WorkloadSessionOwnership>(WorkloadSessionOwnership.Local));
         var refreshedValues = new[]
         {
-            new ZwaveNodeValueDescriptor("Switch Binary", 0x25, 2, "currentValue", null, "Right", null, true, false),
+            new ZwaveNodeValueDescriptor("Switch Binary", 0x25, 2, "currentValue", null, null, null, true, false, EndpointLabel: "Right"),
             new ZwaveNodeValueDescriptor("Switch Binary", 0x25, 3, "currentValue", null, null, null, true, false)
         };
         var refreshed = new ZwaveDiscoveryEnvelope(AdapterId, 2, "node-added", null, "Double", null, null, null,

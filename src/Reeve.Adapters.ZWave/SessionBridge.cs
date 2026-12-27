@@ -34,6 +34,8 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
     private long _connectionGeneration;
     private volatile bool _discoveryReady;
     private readonly ConcurrentDictionary<string, DeviceStateMessage> _latestState = new();
+    private readonly ConcurrentDictionary<string, string> _units = new();
+    private readonly ConcurrentDictionary<int, byte> _deadNodes = new();
     private long _valueSequence;
     private long _reseedFloor;
 
@@ -45,10 +47,15 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
     private long _inclusionGeneration;
     private readonly SemaphoreSlim _inclusionCommand = new(1, 1);
     private static readonly TimeSpan InclusionLease = TimeSpan.FromSeconds(30);
-    private readonly SemaphoreSlim _loopWake = new(0, 1);
+    private static readonly TimeSpan InclusionStopTimeout = TimeSpan.FromSeconds(5);
+    private readonly CancellationTokenSource _shutdown = new();
+    private bool _stopping;
+    private volatile bool _inclusionLeftOpen;
+    private TaskCompletionSource _loopWake = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private readonly object _healthLock = new();
     private AdapterHealthMessage? _lastPublishedHealth;
+    private ControllerStatus? _controllerStatus;
 
     public SessionBridge(
         ILogger<SessionBridge> logger,
@@ -76,6 +83,8 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         _wsClient.NodeInterviewFailed += OnNodeInterviewFailedAsync;
         _wsClient.Disconnected += OnWebSocketDisconnectedAsync;
         _wsClient.InclusionProgress += OnInclusionProgressAsync;
+        _wsClient.NodeReachabilityChanged += OnNodeReachabilityChangedAsync;
+        _wsClient.NodeValueUnitReported += OnNodeValueUnitReportedAsync;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -115,13 +124,14 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
                         await _wsClient.SetApiSchemaAsync(stoppingToken);
                         await _wsClient.StartListeningAsync(stoppingToken);
                         _discoveryReady = true;
+                        await EndInclusionLeftOpenAsync();
                         _logger.LogInformation("WebSocket connected to zwave-js-server on port {Port}", _options.ZwaveJsServerPort);
                     }
                     catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
                     {
                         _logger.LogWarning(ex, "Failed to connect WebSocket to zwave-js-server");
                         await _wsClient.DisconnectAsync(CancellationToken.None);
-                        _loopWake.Wait(0);
+                        DiscardLoopWake();
                     }
                 }
 
@@ -148,10 +158,29 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
                 connectBackoff = TimeSpan.FromTicks(Math.Min(MaxConnectBackoff.Ticks, connectBackoff.Ticks * 2));
             }
 
-            try { await _loopWake.WaitAsync(delay, stoppingToken); }
-            catch (OperationCanceledException) { break; }
+            if (!await WaitForWakeAsync(delay, stoppingToken)) break;
         }
     }
+
+    private async Task<bool> WaitForWakeAsync(TimeSpan delay, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await Volatile.Read(ref _loopWake).Task.WaitAsync(delay, _time, stoppingToken);
+            DiscardLoopWake();
+        }
+        catch (TimeoutException)
+        {
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private void DiscardLoopWake() =>
+        Volatile.Write(ref _loopWake, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
 
     internal void AttachClientForTest(WorkloadSessionClient client) => _client = client;
     internal void SetDiscoveryReadyForTest() => _discoveryReady = true;
@@ -161,7 +190,14 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         var devices = _knownNodes.Values
             .Select(BuildDiscoveredMessage)
             .ToList();
-        var states = _latestState.Values.Where(IsForwarded).ToList();
+        var states = _latestState.Values.Where(IsForwarded).OrderBy(state => state.SequenceNumber).ToList();
+        ControllerStatus? controller;
+        lock (_healthLock)
+        {
+            controller = _controllerStatus;
+        }
+        states.AddRange(_knownNodes.Keys.Select(nodeId => BuildReachabilityState(nodeId, controller is not { Ready: false } && !_deadNodes.ContainsKey(nodeId))));
+        if (controller is not null) states.Add(BuildControllerState(controller));
         return ValueTask.FromResult(new SnapshotPayload(devices, states));
     }
 
@@ -171,10 +207,14 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         {
             return command.CommandKind switch
             {
-                SetValueCommandKind => await HandleSetValueAsync(command),
+                SetValueCommandKind => await HandleSetValueAsync(command, cancellationToken),
                 ControlCommandKind => await HandleControlAsync(command, cancellationToken),
                 _ => Fail(command.CorrelationId, "unknown_command", $"Command kind '{command.CommandKind}' not supported"),
             };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (ZwaveJsProtocolException ex)
         {
@@ -187,7 +227,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         }
     }
 
-    private async Task<AdapterCommandResponse> HandleSetValueAsync(AdapterCommand command)
+    private async Task<AdapterCommandResponse> HandleSetValueAsync(AdapterCommand command, CancellationToken cancellationToken)
     {
         var cmd = Deserialize(command.PayloadJson, ZWaveAdapterJson.Default.ZwaveCommandEnvelope);
         if (cmd is null)
@@ -197,8 +237,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
 
         if (!_wsClient.IsConnected)
         {
-            return Fail(command.CorrelationId, ZwaveErrorCodes.ZwaveJsServerNotReady,
-                $"Received set_value for node {cmd.NodeId} but the zwave-js WebSocket is not connected");
+            return Fail(command.CorrelationId, ZwaveErrorCodes.ZwaveJsServerNotReady, DescribeUnavailableController());
         }
 
         var args = new NodeSetValueArgs(
@@ -206,7 +245,16 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             ValueId: new NodeValueId(cmd.CommandClass, cmd.Property, cmd.Endpoint, cmd.PropertyKey),
             Value: cmd.Value);
 
-        var result = await _wsClient.NodeSetValueAsync(args, CancellationToken.None);
+        ZwaveJsResultEnvelope result;
+        try
+        {
+            result = await _wsClient.NodeSetValueAsync(args, cancellationToken);
+        }
+        catch (ZwaveJsProtocolException ex) when (ex.ErrorCode == ZwaveErrorCodes.CommandTimedOut)
+        {
+            return Fail(command.CorrelationId, ZwaveErrorCodes.CommandTimedOut,
+                $"Node {cmd.NodeId} did not answer in time. A sleeping device can still take the command when it wakes up.");
+        }
         if (result.Success && ZwaveJsSetValueStatus.RefusalOf(result) is { } refusal)
         {
             return Fail(command.CorrelationId, ZwaveErrorCodes.SetValueFailed,
@@ -244,6 +292,11 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
                 JsonSerializer.Serialize(status, ZWaveAdapterJson.Default.ZwaveInclusionStatus));
         }
 
+        if (!_wsClient.IsConnected)
+        {
+            return Fail(command.CorrelationId, ZwaveErrorCodes.ZwaveJsServerNotReady, DescribeUnavailableController());
+        }
+
         var result = cmd.Action.ToLowerInvariant() switch
         {
             "begin_inclusion" => await BeginInclusionAsync(cmd),
@@ -254,6 +307,16 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         };
 
         return new AdapterCommandResponse(command.CorrelationId, result.Success, result.ErrorCode, result.Message);
+    }
+
+    private string DescribeUnavailableController()
+    {
+        ControllerStatus? controller;
+        lock (_healthLock)
+        {
+            controller = _controllerStatus;
+        }
+        return $"The Z-Wave controller is not available. {_health.LastError ?? controller?.Error ?? "zwave-js-server is starting."}";
     }
 
     private async Task<AdapterCommandResponse> RefreshNodeInfoAsync(Guid correlationId, int nodeId, CancellationToken cancellationToken)
@@ -408,11 +471,12 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             .Where(v => ZWaveForwardedCommandClasses.Ids.Contains(v.CommandClass))
             .Select(v =>
             {
-                var current = _latestState.TryGetValue($"{sourceId}#{BuildValueId(v.CommandClass, v.Property, v.PropertyKey, v.Endpoint)}", out var latest)
+                var valueKey = $"{sourceId}#{BuildValueId(v.CommandClass, v.Property, v.PropertyKey, v.Endpoint)}";
+                var current = _latestState.TryGetValue(valueKey, out var latest)
                     ? (latest.Telemetry.TryGetValue("value", out var reported) ? reported : null)
                     : v.Value;
                 return new ZwaveNodeValueDescriptor(
-                    v.CommandClassName, v.CommandClass, v.Endpoint, v.Property, v.PropertyKey, v.Label, v.Unit, v.Writeable, current,
+                    v.CommandClassName, v.CommandClass, v.Endpoint, v.Property, v.PropertyKey, v.Label, _units.GetValueOrDefault(valueKey), v.Writeable, current,
                     v.PropertyKeyName, v.EndpointLabel);
             })
             .ToList();
@@ -432,12 +496,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
                 "Secure inclusion requires all four network keys to be configured");
         }
 
-        var claim = TryClaimInclusion(cmd.FlowId, out var generation);
-        if (claim == InclusionClaim.Abandoned)
-        {
-            return await TakeOverInclusionAsync(cmd.FlowId, strategy, generation);
-        }
-        if (claim == InclusionClaim.Refused)
+        if (!TryClaimInclusion(cmd.FlowId, out var generation))
         {
             return InclusionAlreadyRunning();
         }
@@ -445,17 +504,18 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         ZwaveJsResultEnvelope result;
         try
         {
-            result = await SendInclusionCommandAsync(() => _wsClient.BeginInclusionAsync(new BeginInclusionArgs(new InclusionOptions(strategy)), CancellationToken.None));
+            result = await SendInclusionCommandAsync(() => _wsClient.BeginInclusionAsync(new BeginInclusionArgs(new InclusionOptions(strategy)), _shutdown.Token));
         }
         catch
         {
-            EndInclusion(InclusionPhase(ZwaveInclusionPhases.Idle));
+            EndInclusion(generation, InclusionPhase(ZwaveInclusionPhases.Idle));
+            if (!await TryStopOnControllerAsync()) TrackInclusionLeftOpen();
             throw;
         }
         var controllerRefused = ControllerDeclined(result);
         if (result.Success && !controllerRefused) return result;
 
-        EndInclusion(InclusionPhase(ZwaveInclusionPhases.Idle));
+        EndInclusion(generation, InclusionPhase(ZwaveInclusionPhases.Idle));
         return controllerRefused
             ? Refusal(ZwaveErrorCodes.ZwaveJsServerNotReady,
                 "The controller did not start inclusion; it may be busy with another network operation.")
@@ -464,7 +524,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
 
     private async Task<ZwaveJsResultEnvelope> SendInclusionCommandAsync(Func<Task<ZwaveJsResultEnvelope>> send)
     {
-        await _inclusionCommand.WaitAsync();
+        await _inclusionCommand.WaitAsync(_shutdown.Token);
         try
         {
             return await send();
@@ -509,138 +569,123 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             _inclusionGeneration++;
         }
 
+        await RefusePendingBootstrapRequestAsync(interruptedPhase);
         try
         {
-            if (interruptedPhase == ZwaveInclusionPhases.GrantSecurityClasses)
+            var stopped = await SendInclusionCommandAsync(() => _wsClient.StopInclusionAsync(_shutdown.Token));
+            if (!stopped.Success) TrackInclusionLeftOpen();
+            return stopped;
+        }
+        catch
+        {
+            TrackInclusionLeftOpen();
+            throw;
+        }
+    }
+
+    private async Task EndInclusionLeftOpenAsync()
+    {
+        if (!_inclusionLeftOpen) return;
+        _inclusionLeftOpen = false;
+        if (!await TryStopOnControllerAsync()) TrackInclusionLeftOpen();
+    }
+
+    private void TrackInclusionLeftOpen() => TryClaimInclusion(flowId: null, out _);
+
+    private async Task RefusePendingBootstrapRequestAsync(string phase)
+    {
+        try
+        {
+            if (phase == ZwaveInclusionPhases.GrantSecurityClasses)
             {
                 await _wsClient.SendCommandAsync("controller.grant_security_classes",
-                    new GrantSecurityClassesArgs(new InclusionGrant([], false)), CancellationToken.None);
+                    new GrantSecurityClassesArgs(new InclusionGrant([], false)), _shutdown.Token);
             }
-            else if (interruptedPhase == ZwaveInclusionPhases.ValidateDsk)
+            else if (phase == ZwaveInclusionPhases.ValidateDsk)
             {
                 await _wsClient.SendCommandAsync("controller.validate_dsk_and_enter_pin",
-                    new ValidateDskAndEnterPinArgs(string.Empty), CancellationToken.None);
+                    new ValidateDskAndEnterPinArgs(string.Empty), _shutdown.Token);
             }
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not refuse the pending {Phase} request before stopping inclusion", interruptedPhase);
+            _logger.LogWarning(ex, "Could not refuse the pending {Phase} request before stopping inclusion", phase);
         }
-        return await SendInclusionCommandAsync(() => _wsClient.StopInclusionAsync(CancellationToken.None));
     }
 
-    private enum InclusionClaim
+    private async Task<bool> TryStopOnControllerAsync()
     {
-        Claimed,
-        Abandoned,
-        Refused,
+        try
+        {
+            var stopped = await SendInclusionCommandAsync(() => _wsClient.StopInclusionAsync(_shutdown.Token));
+            if (stopped.Success) return true;
+            _logger.LogWarning("The controller could not be taken out of inclusion mode: {Error}", stopped.Message ?? stopped.ErrorCode);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The controller could not be taken out of inclusion mode");
+        }
+        return false;
     }
 
     private const string ForeignFlowMessage = "Inclusion on the controller belongs to another flow.";
 
-    private InclusionClaim TryClaimInclusion(string? flowId, out long generation)
+    private bool TryClaimInclusion(string? flowId, out long generation)
     {
         lock (_inclusionLock)
         {
-            var now = _time.GetUtcNow();
-            var phase = _inclusion.Phase;
             generation = _inclusionGeneration;
-            if (phase == ZwaveInclusionPhases.WaitingForDevice && now - _inclusionOwnerSeenAt >= InclusionLease)
-            {
-                return InclusionClaim.Abandoned;
-            }
-            if (IsInclusionOpen(phase))
-            {
-                return InclusionClaim.Refused;
-            }
-            ClaimInclusionLocked(flowId, now);
-            return InclusionClaim.Claimed;
+            if (_stopping || IsInclusionOpen(_inclusion.Phase)) return false;
+
+            _inclusion = InclusionPhase(ZwaveInclusionPhases.WaitingForDevice);
+            _inclusionOwner = flowId;
+            _inclusionOwnerSeenAt = _time.GetUtcNow();
+            generation = ++_inclusionGeneration;
         }
+
+        _ = EndInclusionWhenAbandonedAsync(generation);
+        return true;
     }
 
-    private void ClaimInclusionLocked(string? flowId, DateTimeOffset now)
+    private async Task EndInclusionWhenAbandonedAsync(long generation)
     {
-        _inclusion = InclusionPhase(ZwaveInclusionPhases.WaitingForDevice);
-        _inclusionOwner = flowId;
-        _inclusionOwnerSeenAt = now;
-        _inclusionGeneration++;
-    }
-
-    private async Task<ZwaveJsResultEnvelope> TakeOverInclusionAsync(string? flowId, int strategy, long abandonedGeneration)
-    {
-        _logger.LogWarning("Taking over an inclusion whose flow has not polled for {LeaseSeconds}s", InclusionLease.TotalSeconds);
         try
         {
-            var stopped = await SendInclusionCommandAsync(() => _wsClient.StopInclusionAsync(CancellationToken.None));
-            if (!stopped.Success)
+            while (true)
             {
-                _logger.LogWarning("Could not stop the abandoned inclusion: {Error}", stopped.Message ?? stopped.ErrorCode);
-                return InclusionAlreadyRunning();
+                var remaining = RemainingLease(generation);
+                if (remaining is null) return;
+                if (remaining > TimeSpan.Zero)
+                {
+                    await Task.Delay(remaining.Value, _time, _shutdown.Token);
+                    continue;
+                }
+
+                _logger.LogWarning("Ending an inclusion whose flow has not polled for {LeaseSeconds} s", InclusionLease.TotalSeconds);
+                if (!await TryStopOnControllerAsync())
+                {
+                    await Task.Delay(InclusionLease, _time, _shutdown.Token);
+                    continue;
+                }
+                EndInclusion(generation, InclusionPhase(ZwaveInclusionPhases.Failed) with
+                {
+                    Message = "Inclusion ended because its action stopped waiting for the device.",
+                }, onlyIn: ZwaveInclusionPhases.WaitingForDevice);
             }
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Could not stop the abandoned inclusion");
-            return InclusionAlreadyRunning();
         }
-
-        ZwaveInclusionStatus previous;
-        string? previousOwner;
-        DateTimeOffset previousSeenAt;
-        ZwaveInclusionStatus claimed;
-        long claimedGeneration;
-        lock (_inclusionLock)
-        {
-            if (IsInclusionOpen(_inclusion.Phase)
-                && (_inclusion.Phase != ZwaveInclusionPhases.WaitingForDevice || _inclusionGeneration != abandonedGeneration))
-            {
-                return InclusionAlreadyRunning();
-            }
-            previous = _inclusion;
-            previousOwner = _inclusionOwner;
-            previousSeenAt = _inclusionOwnerSeenAt;
-            ClaimInclusionLocked(flowId, _time.GetUtcNow());
-            claimed = _inclusion;
-            claimedGeneration = _inclusionGeneration;
-        }
-
-        var connectionGeneration = Volatile.Read(ref _connectionGeneration);
-        ZwaveJsResultEnvelope result;
-        try
-        {
-            result = await SendInclusionCommandAsync(() => _wsClient.BeginInclusionAsync(new BeginInclusionArgs(new InclusionOptions(strategy)), CancellationToken.None));
-        }
-        catch
-        {
-            RestoreInclusion(previous, previousOwner, previousSeenAt, claimed, claimedGeneration);
-            throw;
-        }
-        if (result.Success && !ControllerDeclined(result))
-        {
-            lock (_inclusionLock)
-            {
-                var oldBootstrapEnded = _inclusion.Phase is ZwaveInclusionPhases.Included or ZwaveInclusionPhases.Failed
-                    && Volatile.Read(ref _connectionGeneration) == connectionGeneration;
-                if (_inclusionGeneration != claimedGeneration && oldBootstrapEnded) ClaimInclusionLocked(flowId, _time.GetUtcNow());
-            }
-            return result;
-        }
-
-        RestoreInclusion(previous, previousOwner, previousSeenAt, claimed, claimedGeneration);
-        return result.Success ? InclusionAlreadyRunning() : result;
     }
 
-    private void RestoreInclusion(
-        ZwaveInclusionStatus previous, string? previousOwner, DateTimeOffset previousSeenAt,
-        ZwaveInclusionStatus claimed, long claimedGeneration)
+    private TimeSpan? RemainingLease(long generation)
     {
         lock (_inclusionLock)
         {
-            if (_inclusionGeneration != claimedGeneration) return;
-            if (ReferenceEquals(_inclusion, claimed)) _inclusion = previous;
-            _inclusionOwner = previousOwner;
-            _inclusionOwnerSeenAt = previousSeenAt;
-            _inclusionGeneration++;
+            if (_inclusionGeneration != generation) return null;
+            return _inclusion.Phase == ZwaveInclusionPhases.WaitingForDevice
+                ? _inclusionOwnerSeenAt + InclusionLease - _time.GetUtcNow()
+                : InclusionLease;
         }
     }
 
@@ -666,7 +711,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
 
         return await _wsClient.SendCommandAsync("controller.grant_security_classes",
             new GrantSecurityClassesArgs(new InclusionGrant(cmd.SecurityClasses ?? [], cmd.ClientSideAuth ?? false)),
-            CancellationToken.None);
+            _shutdown.Token);
     }
 
     private async Task<ZwaveJsResultEnvelope> ValidateDskAndEnterPinAsync(ZwaveControlCommand cmd)
@@ -682,7 +727,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         }
 
         return await _wsClient.SendCommandAsync("controller.validate_dsk_and_enter_pin",
-            new ValidateDskAndEnterPinArgs(cmd.Pin), CancellationToken.None);
+            new ValidateDskAndEnterPinArgs(cmd.Pin), _shutdown.Token);
     }
 
     private ZwaveJsResultEnvelope? TryAdvanceInclusion(string expectedPhase, string? flowId, string wrongPhaseMessage)
@@ -732,6 +777,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             {
                 _inclusionOwnerSeenAt = _time.GetUtcNow();
             }
+            if (_inclusion.Phase != previousPhase) _logger.LogInformation("Inclusion moved to {Phase}", _inclusion.Phase);
             if (IsInclusionOpen(previousPhase) && !IsInclusionOpen(_inclusion.Phase))
             {
                 _inclusionOwner = null;
@@ -741,10 +787,11 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         return Task.CompletedTask;
     }
 
-    private void EndInclusion(ZwaveInclusionStatus status)
+    private void EndInclusion(long generation, ZwaveInclusionStatus status, string? onlyIn = null)
     {
         lock (_inclusionLock)
         {
+            if (_inclusionGeneration != generation || (onlyIn is not null && _inclusion.Phase != onlyIn)) return;
             _inclusion = status;
             _inclusionOwner = null;
             _inclusionGeneration++;
@@ -816,6 +863,9 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
     {
         _nodeGenerations.AddOrUpdate(node.NodeId, 1, static (_, generation) => generation + 1);
         _knownNodes[node.NodeId] = node;
+        if (node.IsDead) _deadNodes[node.NodeId] = 0;
+        else _deadNodes.TryRemove(node.NodeId, out _);
+        RecordUnits(node);
         return ReseedNodeState(node);
     }
 
@@ -827,7 +877,55 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             _client?.PublishAsync(state);
             _metrics.ValueUpdatesPublished.Add(1);
         }
+        _client?.PublishAsync(BuildReachabilityState(node.NodeId, !_deadNodes.ContainsKey(node.NodeId)));
     }
+
+    private void RecordUnits(NodeInfo node)
+    {
+        foreach (var value in node.Values ?? [])
+        {
+            RecordUnit($"{BuildSourceId(node.NodeId)}#{BuildValueId(value.CommandClass, value.Property, value.PropertyKey, value.Endpoint)}", value.Unit);
+        }
+    }
+
+    private bool RecordUnit(string valueKey, string? unit)
+    {
+        if (_units.GetValueOrDefault(valueKey) == unit) return false;
+        if (unit is null) _units.TryRemove(valueKey, out _);
+        else _units[valueKey] = unit;
+        return true;
+    }
+
+    private Task OnNodeValueUnitReportedAsync(NodeValueUnitEvent evt)
+    {
+        var changed = RecordUnit($"{BuildSourceId(evt.NodeId)}#{BuildValueId(evt.CommandClass, evt.Property, evt.PropertyKey, evt.Endpoint)}", evt.Unit);
+        if (changed && ZWaveForwardedCommandClasses.Ids.Contains(evt.CommandClass) && _knownNodes.TryGetValue(evt.NodeId, out var node))
+        {
+            _client?.PublishAsync(BuildDiscoveredMessage(node));
+        }
+        return Task.CompletedTask;
+    }
+
+    private Task OnNodeReachabilityChangedAsync(int nodeId, bool reachable)
+    {
+        if (reachable) _deadNodes.TryRemove(nodeId, out _);
+        else _deadNodes[nodeId] = 0;
+        if (_knownNodes.ContainsKey(nodeId)) _client?.PublishAsync(BuildReachabilityState(nodeId, reachable));
+        return Task.CompletedTask;
+    }
+
+    private DeviceStateMessage BuildReachabilityState(int nodeId, bool reachable) =>
+        BuildStatusState(BuildSourceId(nodeId), new Dictionary<string, object> { [ZWaveStateTelemetryKeys.NodeReachable] = reachable });
+
+    private DeviceStateMessage BuildControllerState(ControllerStatus controller)
+    {
+        var telemetry = new Dictionary<string, object> { [ZWaveStateTelemetryKeys.ControllerReady] = controller.Ready };
+        AddIfNotNull(telemetry, ZWaveStateTelemetryKeys.ControllerError, controller.Error);
+        return BuildStatusState(ZWaveStateExternalIds.ControllerOf(_options.EffectiveInstanceId), telemetry);
+    }
+
+    private DeviceStateMessage BuildStatusState(string externalId, Dictionary<string, object> telemetry) =>
+        new(externalId, telemetry, Timestamp: DateTimeOffset.UtcNow, SequenceNumber: Interlocked.Increment(ref _valueSequence));
 
     private Task OnNodeInterviewCompletedAsync(int nodeId)
     {
@@ -881,12 +979,13 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         {
             _latestState.TryRemove(key, out _);
         }
+        foreach (var key in _units.Keys.Where(k => k.StartsWith($"{sourceId}#", StringComparison.Ordinal)).ToList())
+        {
+            _units.TryRemove(key, out _);
+        }
+        _deadNodes.TryRemove(nodeId, out _);
 
-        _client?.PublishAsync(new DeviceStateMessage(
-            ExternalId: sourceId,
-            Telemetry: new Dictionary<string, object> { [ZWaveStateTelemetryKeys.NodeRemoved] = true },
-            Timestamp: DateTimeOffset.UtcNow,
-            SequenceNumber: Interlocked.Increment(ref _valueSequence)));
+        _client?.PublishAsync(BuildStatusState(sourceId, new Dictionary<string, object> { [ZWaveStateTelemetryKeys.NodeRemoved] = true }));
         return Task.CompletedTask;
     }
 
@@ -898,6 +997,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         {
             if (IsInclusionOpen(_inclusion.Phase))
             {
+                _inclusionLeftOpen = true;
                 _inclusion = InclusionPhase(ZwaveInclusionPhases.Failed) with
                 {
                     Message = "The zwave-js session dropped during inclusion.",
@@ -916,11 +1016,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         return Task.CompletedTask;
     }
 
-    private void WakeAdapterLoop()
-    {
-        try { _loopWake.Release(); }
-        catch (SemaphoreFullException) { }
-    }
+    private void WakeAdapterLoop() => Volatile.Read(ref _loopWake).TrySetResult();
 
     private object GetNodeLock(int nodeId) => _nodeLocks.GetOrAdd(nodeId, static _ => new object());
 
@@ -943,6 +1039,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         AddIfNotNull(telemetry, "propertyKey", propertyKey);
         AddIfNotNull(telemetry, "propertyKeyName", propertyKeyName);
         AddIfNotNull(telemetry, "value", value);
+        AddIfNotNull(telemetry, "unit", _units.GetValueOrDefault($"{BuildSourceId(nodeId)}#{BuildValueId(commandClass, property, propertyKey, endpoint)}"));
 
         return new DeviceStateMessage(
             ExternalId: BuildSourceId(nodeId),
@@ -977,7 +1074,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         foreach (var (key, v) in fresh)
         {
             var hasCached = _latestState.TryGetValue(key, out var cached);
-            if (hasCached && (cached!.SequenceNumber > floor || SameValue(cached, v.Value))) continue;
+            if (hasCached && (cached!.SequenceNumber > floor || SameValue(cached, v))) continue;
 
             var state = BuildValueState(node.NodeId, v.CommandClass, v.CommandClassName, v.Property,
                 v.PropertyKey, v.Endpoint, v.PropertyKeyName, v.Value);
@@ -989,9 +1086,10 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         return changed;
     }
 
-    private static bool SameValue(DeviceStateMessage cached, object? value) =>
+    private static bool SameValue(DeviceStateMessage cached, NodeValueInfo fresh) =>
         cached.Telemetry.TryGetValue("value", out var current)
-        && JsonSerializer.Serialize(current, ZWaveAdapterJson.Default.Object) == JsonSerializer.Serialize(value, ZWaveAdapterJson.Default.Object);
+        && JsonSerializer.Serialize(current, ZWaveAdapterJson.Default.Object) == JsonSerializer.Serialize(fresh.Value, ZWaveAdapterJson.Default.Object)
+        && Equals(cached.Telemetry.TryGetValue("unit", out var unit) ? unit : null, fresh.Unit);
 
     private DiscoveredDeviceMessage BuildDiscoveredMessage(NodeInfo node)
     {
@@ -1021,6 +1119,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
     internal void PublishHealthIfChanged()
     {
         var health = BuildHealth();
+        PublishControllerStatusIfChanged(health.Status == AdapterStatus.Online);
         lock (_healthLock)
         {
             if (_lastPublishedHealth is not null && HealthEquivalent(_lastPublishedHealth, health))
@@ -1033,6 +1132,24 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
 
         _client?.PublishAsync(health);
     }
+
+    private void PublishControllerStatusIfChanged(bool ready)
+    {
+        ControllerStatus status;
+        lock (_healthLock)
+        {
+            if (!ready && _controllerStatus is null && _health.LastError is null) return;
+
+            status = ready
+                ? new ControllerStatus(true, null)
+                : new ControllerStatus(false, _health.LastError ?? _controllerStatus?.Error ?? "The connection to zwave-js-server was lost.");
+            if (status == _controllerStatus) return;
+            _controllerStatus = status;
+        }
+        _client?.PublishAsync(BuildControllerState(status));
+    }
+
+    private sealed record ControllerStatus(bool Ready, string? Error);
 
     private AdapterHealthMessage BuildHealth()
     {
@@ -1146,8 +1263,25 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
     private static AdapterCommandResponse Fail(Guid correlationId, string errorCode, string errorMessage) =>
         new(correlationId, Success: false, ErrorCode: errorCode, ErrorMessage: errorMessage);
 
+    private async Task EndInclusionBeforeStoppingAsync()
+    {
+        string phase;
+        lock (_inclusionLock)
+        {
+            _stopping = true;
+            phase = _inclusion.Phase;
+        }
+        if (!IsInclusionOpen(phase) && _inclusionCommand.CurrentCount > 0) return;
+
+        _shutdown.CancelAfter(InclusionStopTimeout);
+        await RefusePendingBootstrapRequestAsync(phase);
+        await TryStopOnControllerAsync();
+    }
+
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
+        await EndInclusionBeforeStoppingAsync();
+        await _shutdown.CancelAsync();
         await base.StopAsync(cancellationToken);
         await _wsClient.DisconnectAsync(cancellationToken);
         await _supervisor.StopAsync(cancellationToken);

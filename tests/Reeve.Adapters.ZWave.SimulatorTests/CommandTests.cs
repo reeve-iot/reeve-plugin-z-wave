@@ -1,5 +1,6 @@
 using AwesomeAssertions;
 using Reeve.Contracts.Devices.Canonical;
+using Reeve.PluginAbstractions;
 using Xunit;
 
 namespace Reeve.Adapters.ZWave.SimulatorTests;
@@ -79,12 +80,34 @@ public sealed class CommandTests(ZWaveSimulation simulation)
     }
 
     [Fact]
-    public async Task A_command_the_node_refuses_is_answered_as_failed()
+    public async Task A_command_the_node_refuses_fails()
     {
-        await SendAsync(8, DeviceType.Climate, DeviceCommandValue.Number("climate.coolingSetpoint", 90));
+        var command = () => SendAsync(8, DeviceType.Climate, DeviceCommandValue.Number("climate.coolingSetpoint", 90));
 
-        var response = await simulation.AnswerToLastCommandAsync();
-        response.Success.Should().BeFalse();
-        response.ErrorCode.Should().Be("set_value_failed");
+        await command.Should().ThrowAsync<InvalidOperationException>().WithMessage("Node 8 did not take *");
+    }
+
+    [Fact]
+    public async Task A_node_without_power_fails_its_command_and_is_offline_until_it_reports_again()
+    {
+        await simulation.DiscoveredAsync<DiscoveredSwitchDevice>(20);
+        await simulation.Network.SetPoweredAsync(20, false);
+        var command = () => SendAsync(20, DeviceType.Switch, DeviceCommandValue.Toggle("switch.channels[1].isOn", true));
+
+        await command.Should().ThrowAsync<InvalidOperationException>();
+        await simulation.AvailabilityAsync(20, online: false);
+
+        await simulation.Network.SetPoweredAsync(20, true);
+        await simulation.Network.ReportAsync(20, "BinarySwitchCCReport", new { currentValue = false });
+        await simulation.AvailabilityAsync(20, online: true);
+        await command();
+    }
+
+    [Fact]
+    public async Task A_command_for_a_light_is_refused()
+    {
+        var command = () => SendAsync(2, DeviceType.Light, DeviceCommandValue.Toggle("light.isOn", true));
+
+        await command.Should().ThrowAsync<InvalidOperationException>().WithMessage("*switches, door locks and thermostats*");
     }
 }

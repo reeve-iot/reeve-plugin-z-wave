@@ -17,14 +17,17 @@ public sealed class ZWaveDetectorStateTests : IDisposable
 
     public void Dispose() => _host.Dispose();
 
-    private async Task<TState> StateAfterAsync<TState>(params (string Type, string Variable, int Code)[] reports) where TState : CanonicalDevice
+    private Task<TState> StateAfterAsync<TState>(params (string Type, string Variable, int Code)[] reports) where TState : CanonicalDevice =>
+        StateAfterEndpointReportsAsync<TState>([.. reports.Select(report => (0, report.Type, report.Variable, report.Code))]);
+
+    private async Task<TState> StateAfterEndpointReportsAsync<TState>(params (int Endpoint, string Type, string Variable, int Code)[] reports) where TState : CanonicalDevice
     {
-        var values = reports.DistinctBy(report => (report.Type, report.Variable)).Select(report => new ZwaveNodeValueDescriptor(
-            "Notification", 0x71, 0, report.Type, report.Variable, report.Variable, null, false, null, report.Variable)).ToList();
+        var values = reports.DistinctBy(report => (report.Endpoint, report.Type, report.Variable)).Select(report => new ZwaveNodeValueDescriptor(
+            "Notification", 0x71, report.Endpoint, report.Type, report.Variable, report.Variable, null, false, null, report.Variable)).ToList();
         await _plugin.IngestDiscoveredDeviceAsync(TestFrames.Discovered(Node, values));
-        foreach (var (type, variable, code) in reports)
+        foreach (var (endpoint, type, variable, code) in reports)
         {
-            await _plugin.IngestDeviceStateAsync(TestFrames.State(Node, 0x71, "Notification", type, variable, code));
+            await _plugin.IngestDeviceStateAsync(TestFrames.State(Node, 0x71, "Notification", type, variable, code, endpoint: endpoint));
         }
         return _host.DeviceEventSink.CanonicalStateChanges.Last().State.Should().BeOfType<TState>().Subject;
     }
@@ -40,6 +43,17 @@ public sealed class ZWaveDetectorStateTests : IDisposable
         state.SmokeDetected.Should().Be(type == "Smoke Alarm");
         state.CoDetected.Should().Be(type == "CO Alarm");
         state.AlarmState.Should().Be(AlarmStateTokens.Critical);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_detection_on_any_endpoint_is_critical(int endpoint)
+    {
+        var state = await StateAfterEndpointReportsAsync<SmokeCoDetectorDevice>(
+            (1, "Smoke Alarm", "Sensor status", 0), (2, "Smoke Alarm", "Sensor status", 0), (endpoint, "Smoke Alarm", "Sensor status", 2));
+
+        state.Should().BeEquivalentTo(new { SmokeDetected = true, AlarmState = AlarmStateTokens.Critical });
     }
 
     [Fact]
@@ -58,7 +72,9 @@ public sealed class ZWaveDetectorStateTests : IDisposable
     [InlineData("Smoke Alarm", "Maintenance status", 5, null, true, null, AlarmStateTokens.Warning)]
     [InlineData("Smoke Alarm", "Periodic inspection status", 7, null, null, true, AlarmStateTokens.Warning)]
     [InlineData("Smoke Alarm", "Dust in device status", 8, null, null, true, AlarmStateTokens.Warning)]
-    [InlineData("CO Alarm", "Test status", 3, null, null, null, AlarmStateTokens.Warning)]
+    [InlineData("CO Alarm", "Test status", 1, null, null, false, AlarmStateTokens.Normal)]
+    [InlineData("CO Alarm", "Test status", 2, null, null, true, AlarmStateTokens.Warning)]
+    [InlineData("CO Alarm", "Test status", 3, null, null, null, AlarmStateTokens.Normal)]
     [InlineData("CO Alarm", "Alarm status", 6, true, null, null, AlarmStateTokens.Normal)]
     [InlineData("CO Alarm", "Maintenance status", 5, null, true, null, AlarmStateTokens.Warning)]
     [InlineData("CO Alarm", "Periodic inspection status", 7, null, null, true, AlarmStateTokens.Warning)]

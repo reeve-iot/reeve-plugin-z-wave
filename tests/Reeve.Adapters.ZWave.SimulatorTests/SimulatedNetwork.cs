@@ -31,16 +31,18 @@ public sealed partial class SimulatedNetwork : IAsyncDisposable
 
     public IReadOnlyList<string> Output => _process.Output;
 
+    public bool InclusionOpen { get; private set; }
+
     public JoiningNode? Joining(int node) => _joining.GetValueOrDefault(node);
 
-    public static async Task<SimulatedNetwork> StartAsync(Action changed, CancellationToken cancellationToken)
+    public static async Task<SimulatedNetwork> StartAsync(int[] nodes, Action changed, CancellationToken cancellationToken)
     {
         var network = new SimulatedNetwork(changed);
         network._process = ChildProcess.Start(
             "node",
             [Path.Combine(BuildOutput.ZwaveJsBundle, "node_modules/zwave-js/bin/mock-server.cjs"),
                 "--interface", "127.0.0.1", "--port", "0", "--config", BuildOutput.SimulatedNetwork],
-            new Dictionary<string, string>(),
+            new Dictionary<string, string> { ["SIMULATED_NODES"] = string.Join(',', nodes) },
             network.Receive);
         network.ControllerAddress = $"tcp://127.0.0.1:{await network._port.Task.WaitAsync(cancellationToken)}";
         return network;
@@ -48,6 +50,10 @@ public sealed partial class SimulatedNetwork : IAsyncDisposable
 
     public Task ReportAsync(int node, string report, object options, int endpoint = 0) =>
         RequestAsync(new { operation = "report", node, endpoint, commandClass = report, options });
+
+    public Task SetPoweredAsync(int node, bool powered) => RequestAsync(new { operation = "power", node, powered });
+
+    public ValueTask UnplugControllerAsync() => _process.DisposeAsync();
 
     public Task PrepareToJoinAsync(int node, string device) => RequestAsync(new { operation = "join", node, device });
 
@@ -86,6 +92,9 @@ public sealed partial class SimulatedNetwork : IAsyncDisposable
             case "command":
                 _commands.Enqueue(message.Deserialize<NodeCommand>(JsonSerializerOptions.Web)!);
                 break;
+            case "inclusion":
+                InclusionOpen = message["open"]!.GetValue<bool>();
+                break;
             case "joining":
                 var joining = message.Deserialize<JoiningNode>(JsonSerializerOptions.Web)!;
                 _joining[joining.Node] = joining;
@@ -101,7 +110,7 @@ public sealed partial class SimulatedNetwork : IAsyncDisposable
         _changed();
     }
 
-    public ValueTask DisposeAsync() => _process.DisposeAsync();
+    public ValueTask DisposeAsync() => UnplugControllerAsync();
 
     [GeneratedRegex(@"^Server listening on tcp://127\.0\.0\.1:(\d+)$")]
     private static partial Regex ListeningLine();

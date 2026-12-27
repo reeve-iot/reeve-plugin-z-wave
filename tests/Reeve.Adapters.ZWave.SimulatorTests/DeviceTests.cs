@@ -17,6 +17,8 @@ public sealed class DeviceTests(ZWaveSimulation simulation)
     private const int Gas = 18;
     private const int HomeMonitoring = 22;
 
+    private static string? Unmapped(SensorDevice state, string key) => state.UnmappedProperties!.Single(property => property.Key == key).CurrentValue;
+
     private Task NotifyAsync(int node, int notificationType, int notificationEvent, object? eventParameters = null) =>
         simulation.Network.ReportAsync(node, "NotificationCCReport",
             new { notificationType, notificationEvent, notificationStatus = 0xff, eventParameters });
@@ -60,6 +62,7 @@ public sealed class DeviceTests(ZWaveSimulation simulation)
     {
         var strip = await simulation.DiscoveredAsync<DiscoveredSwitchDevice>(5);
         strip.Channels.Select(channel => channel.Index).Should().Equal(1, 2, 3);
+        strip.Channels.Select(channel => channel.Name).Should().Equal("Channel 1", "Channel 2", "Channel 3");
 
         await simulation.Network.ReportAsync(5, "BinarySwitchCCReport", new { currentValue = true }, endpoint: 3);
 
@@ -188,6 +191,21 @@ public sealed class DeviceTests(ZWaveSimulation simulation)
             state is { SmokeDetected: false, CoDetected: true, AlarmState: AlarmStateTokens.Critical });
     }
 
+    [Theory]
+    [InlineData(1, false, AlarmStateTokens.Normal)]
+    [InlineData(2, true, AlarmStateTokens.Warning)]
+    public async Task The_result_of_a_carbon_monoxide_test_is_a_fault_only_when_it_failed(int result, bool fault, string alarmState)
+    {
+        await simulation.DiscoveredAsync<DiscoveredSmokeCoDetectorDevice>(13);
+        await NotifyAsync(13, Smoke, 0);
+        await NotifyAsync(13, CarbonMonoxide, 0);
+
+        await NotifyAsync(13, CarbonMonoxide, 3, new[] { result });
+
+        await simulation.StateAsync<SmokeCoDetectorDevice>(13, state => state.FaultDetected == fault && state.AlarmState == alarmState);
+        await NotifyAsync(13, CarbonMonoxide, 3, new[] { 1 });
+    }
+
     [Fact]
     public async Task A_gas_detector_reports_gas()
     {
@@ -229,6 +247,49 @@ public sealed class DeviceTests(ZWaveSimulation simulation)
 
         await simulation.StateAsync<SensorDevice>(17, state => state is { Energy: 120, Power: 35, Voltage: 229.5, Current: 0.15 });
     }
+
+    [Fact]
+    public async Task A_bidirectional_meter_keeps_produced_apart_from_consumed_energy()
+    {
+        await simulation.DiscoveredAsync<DiscoveredSensorDevice>(21);
+
+        await simulation.StateAsync<SensorDevice>(21, state => state is { Energy: 120, Power: 35 }
+            && Unmapped(state, "energy_produced") == "0.95" && Unmapped(state, "power_produced") == "3000");
+    }
+
+    [Fact]
+    public async Task Each_endpoint_of_a_sensor_keeps_its_own_temperature()
+    {
+        await simulation.DiscoveredAsync<DiscoveredSensorDevice>(22);
+
+        await simulation.Network.ReportAsync(22, "MultilevelSensorCCReport", new { type = 1, scale = 0, value = 11 }, endpoint: 1);
+        await simulation.Network.ReportAsync(22, "MultilevelSensorCCReport", new { type = 1, scale = 0, value = 55 }, endpoint: 2);
+
+        await simulation.StateAsync<SensorDevice>(22, state => state.Temperature == 11 && Unmapped(state, "temperature_ep2") == "55");
+    }
+
+    [Fact]
+    public async Task A_sensor_that_switches_to_fahrenheit_still_reports_celsius()
+    {
+        await simulation.StateAsync<SensorDevice>(23, state => state.Temperature == 21.5);
+
+        await simulation.Network.ReportAsync(23, "MultilevelSensorCCReport", new { type = 1, scale = 1, value = 68 });
+
+        await simulation.StateAsync<SensorDevice>(23, state => state.Temperature is > 19.9 and < 20.1);
+    }
+
+    [Fact]
+    public async Task A_low_battery_warning_is_reported()
+    {
+        await simulation.DiscoveredAsync<DiscoveredSensorDevice>(11);
+
+        await simulation.Network.ReportAsync(11, "BatteryCCReport", new { level = 255 });
+
+        await simulation.StateAsync<SensorDevice>(11, state => state.BatteryLow == true);
+    }
+
+    [Fact]
+    public void The_controller_is_not_a_device() => simulation.Discovered(1).Should().BeNull();
 
     [Theory]
     [InlineData(18, 1, 0, DeviceEventTypeTokens.ButtonSingleClick)]

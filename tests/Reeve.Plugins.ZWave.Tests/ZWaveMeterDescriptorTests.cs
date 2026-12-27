@@ -157,7 +157,8 @@ public sealed class ZWaveMeterDescriptorTests
 
     [Theory]
     [InlineData("Electric_kWh_Consumed", "energy")]
-    [InlineData("Electric_kWh_Produced", "energy")]
+    [InlineData("Electric_kWh_Produced", "energy_produced")]
+    [InlineData("Electric_W_Produced", "power_produced")]
     [InlineData("kWh", "energy")]
     [InlineData("Electric_W_Consumed", "power")]
     [InlineData("W", "power")]

@@ -205,8 +205,8 @@ public sealed class ZWaveSensorStateTests
         return host.DeviceEventSink.CanonicalStateChanges.Last().State.Should().BeOfType<SensorDevice>().Subject;
     }
 
-    private static ZwaveNodeValueDescriptor Value(string name, int commandClass, string property, string? propertyKey = null, string? unit = null) =>
-        new(name, commandClass, 0, property, propertyKey, null, unit, false, null, propertyKey);
+    private static ZwaveNodeValueDescriptor Value(string name, int commandClass, string property, string? propertyKey = null, string? unit = null, int endpoint = 0) =>
+        new(name, commandClass, endpoint, property, propertyKey, null, unit, false, null, propertyKey);
 
     private static async Task<SensorDevice> NotifiedAsync(string type, string variable, int code) =>
         await StateAfterAsync([Value("Notification", 0x71, type, variable)], TestFrames.State(5, 0x71, "Notification", type, variable, code));
@@ -277,5 +277,84 @@ public sealed class ZWaveSensorStateTests
             TestFrames.State(5, 0x31, "Multilevel Sensor", "Air temperature", null, 20.5));
 
         state.BatteryLevel.Should().Be(64);
+    }
+
+    private static string? Unmapped(SensorDevice state, string key) => state.UnmappedProperties!.Single(property => property.Key == key).CurrentValue;
+
+    [Fact]
+    public async Task Each_endpoint_keeps_its_own_temperature()
+    {
+        const string property = "Air temperature";
+
+        var state = await StateAfterAsync(
+            [Value("Multilevel Sensor", 0x31, property, unit: "°C", endpoint: 1), Value("Multilevel Sensor", 0x31, property, unit: "°F", endpoint: 2)],
+            TestFrames.State(5, 0x31, "Multilevel Sensor", property, null, 11, endpoint: 1, unit: "°C"),
+            TestFrames.State(5, 0x31, "Multilevel Sensor", property, null, 131, endpoint: 2, unit: "°F"));
+
+        state.Temperature.Should().Be(11);
+        Unmapped(state, "temperature_ep2").Should().Be("55");
+        state.UnmappedProperties!.Single().Unit.Should().Be("°C");
+    }
+
+    [Fact]
+    public async Task Each_endpoint_keeps_its_own_contact_and_meter()
+    {
+        var state = await StateAfterAsync(
+            [
+                Value("Binary Sensor", 0x30, "Door/Window", endpoint: 1), Value("Binary Sensor", 0x30, "Door/Window", endpoint: 2),
+                Value("Notification", 0x71, "Home Security", "Motion sensor status", endpoint: 1), Value("Notification", 0x71, "Home Security", "Motion sensor status", endpoint: 2),
+                Value("Meter", 0x32, "value", "Electric_W_Consumed", "W"), Value("Meter", 0x32, "value", "Electric_W_Consumed", "W", endpoint: 1),
+            ],
+            TestFrames.State(5, 0x30, "Binary Sensor", "Door/Window", null, true, endpoint: 1),
+            TestFrames.State(5, 0x30, "Binary Sensor", "Door/Window", null, false, endpoint: 2),
+            TestFrames.State(5, 0x71, "Notification", "Home Security", "Motion sensor status", 0, endpoint: 1),
+            TestFrames.State(5, 0x71, "Notification", "Home Security", "Motion sensor status", 8, endpoint: 2),
+            TestFrames.State(5, 0x32, "Meter", "value", "Electric_W_Consumed", 40, endpoint: 0),
+            TestFrames.State(5, 0x32, "Meter", "value", "Electric_W_Consumed", 7, endpoint: 1));
+
+        state.Should().BeEquivalentTo(new { ContactOpen = true, MotionDetected = false, Power = 40d });
+        bool.Parse(Unmapped(state, "binary_contact_ep2")!).Should().BeFalse();
+        bool.Parse(Unmapped(state, "motion_ep2")!).Should().BeTrue();
+        Unmapped(state, "power_ep1").Should().Be("7");
+    }
+
+    [Fact]
+    public async Task Produced_energy_and_power_are_reported_beside_the_consumed_ones()
+    {
+        var state = await StateAfterAsync(
+            [
+                Value("Meter", 0x32, "value", "Electric_kWh_Consumed", "kWh"), Value("Meter", 0x32, "value", "Electric_kWh_Produced", "kWh"),
+                Value("Meter", 0x32, "value", "Electric_W_Consumed", "W"), Value("Meter", 0x32, "value", "Electric_W_Produced", "W"),
+            ],
+            TestFrames.State(5, 0x32, "Meter", "value", "Electric_kWh_Consumed", 6),
+            TestFrames.State(5, 0x32, "Meter", "value", "Electric_kWh_Produced", 950),
+            TestFrames.State(5, 0x32, "Meter", "value", "Electric_W_Consumed", 20),
+            TestFrames.State(5, 0x32, "Meter", "value", "Electric_W_Produced", 3000));
+
+        state.Should().BeEquivalentTo(new { Energy = 6000d, Power = 20d });
+        Unmapped(state, "energy_produced").Should().Be("950");
+        Unmapped(state, "power_produced").Should().Be("3000");
+    }
+
+    [Fact]
+    public async Task A_sensor_that_changes_its_unit_after_discovery_still_reports_celsius()
+    {
+        var state = await StateAfterAsync(
+            [Value("Multilevel Sensor", 0x31, "Air temperature", unit: "°C")],
+            TestFrames.State(5, 0x31, "Multilevel Sensor", "Air temperature", null, 68, unit: "°F"));
+
+        state.Temperature.Should().BeApproximately(20, 1e-9);
+    }
+
+    [Fact]
+    public async Task A_low_battery_warning_holds_until_the_battery_reports_a_level_again()
+    {
+        IReadOnlyList<ZwaveNodeValueDescriptor> values = [Value("Notification", 0x71, "Water Alarm", "Sensor status"), Value("Battery", 0x80, "level")];
+        var level = TestFrames.State(5, 0x80, "Battery", "level", null, 4);
+        var warning = TestFrames.State(5, 0x80, "Battery", "isLow", null, true);
+
+        (await StateAfterAsync(values, level)).BatteryLow.Should().BeFalse();
+        (await StateAfterAsync(values, level, warning)).Should().BeEquivalentTo(new { BatteryLevel = 4d, BatteryLow = true });
+        (await StateAfterAsync(values, level, warning, level)).BatteryLow.Should().BeFalse();
     }
 }

@@ -51,16 +51,6 @@ public sealed partial class ZWavePlugin : IInstanceActionFlowProvider
         return new InclusionReply(true, null, string.Empty, status);
     }
 
-    internal async Task SendInclusionControlAsync(InclusionControl control, CancellationToken ct)
-    {
-        if (_commandSender is null) return;
-
-        var correlationId = Guid.NewGuid();
-        var command = new AdapterCommand(ZwaveCommandKinds.Control, correlationId,
-            JsonSerializer.Serialize(ToControlCommand(control, correlationId), ZWavePluginJson.Default.ZwaveControlCommand));
-        await _commandSender.SendAdapterCommandAsync(AdapterWorkloadId, command, ct);
-    }
-
     private ZwaveControlCommand ToControlCommand(InclusionControl control, Guid correlationId) =>
         new(_adapterInstanceId, correlationId, control.Action, null, control.Strategy,
             control.SecurityClasses, control.ClientSideAuth, control.Pin, control.FlowId);
@@ -69,7 +59,7 @@ public sealed partial class ZWavePlugin : IInstanceActionFlowProvider
     {
         WorkloadCommandAwaitOutcome.NoTarget => "No Z-Wave adapter workload is deployed for this plugin instance.",
         WorkloadCommandAwaitOutcome.NoSession =>
-            "The Z-Wave adapter has no live session on this server. It is offline, or connected to another server replica.",
+            "The Z-Wave adapter has no session with Reeve. It is offline or still starting.",
         WorkloadCommandAwaitOutcome.Timeout => "The Z-Wave adapter did not answer in time.",
         _ => "The Z-Wave adapter session faulted while delivering the request.",
     };

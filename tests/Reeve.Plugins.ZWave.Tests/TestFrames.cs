@@ -11,12 +11,14 @@ internal static class TestFrames
         Metadata: new Dictionary<string, object> { [ZWaveDiscoveryMetadataKeys.Values] = JsonSerializer.Serialize(values) });
 
     public static DeviceStateMessage State(
-        int node, int commandClass, string commandClassName, string property, string? propertyKey, object value, string? propertyKeyName = null)
+        int node, int commandClass, string commandClassName, string property, string? propertyKey, object value, string? propertyKeyName = null,
+        int endpoint = 0, string? unit = null)
     {
         var telemetry = new Dictionary<string, object>
         {
-            ["commandClass"] = commandClass, ["commandClassName"] = commandClassName, ["property"] = property, ["endpoint"] = 0, ["value"] = value,
+            ["commandClass"] = commandClass, ["commandClassName"] = commandClassName, ["property"] = property, ["endpoint"] = endpoint, ["value"] = value,
         };
+        if (unit is not null) telemetry["unit"] = unit;
         if (propertyKey is not null)
         {
             telemetry["propertyKey"] = propertyKey;

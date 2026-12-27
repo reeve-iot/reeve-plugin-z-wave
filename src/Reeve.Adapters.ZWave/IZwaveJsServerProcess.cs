@@ -6,6 +6,8 @@ public interface IZwaveJsServerProcess : IAsyncDisposable
 
     bool IsRunning { get; }
 
+    string? FailureCause { get; }
+
     Task<int> ExitedTask { get; }
 
     Task StartAsync(CancellationToken cancellationToken);

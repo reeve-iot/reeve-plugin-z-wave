@@ -20,7 +20,7 @@ internal sealed class AdapterProcess : IAsyncDisposable
 
     public IReadOnlyList<string> Output => _process.Output;
 
-    public static AdapterProcess Start(string controllerAddress, Uri gatewayUrl, Guid instanceId, NetworkKeys keys)
+    public static AdapterProcess Start(string controllerAddress, Uri gatewayUrl, Guid instanceId, NetworkKeys keys, Action changed)
     {
         var cache = Directory.CreateTempSubdirectory("zwave-adapter-");
         var environment = new Dictionary<string, string>(keys.Variables)
@@ -38,14 +38,24 @@ internal sealed class AdapterProcess : IAsyncDisposable
             var container = $"zwave-adapter-{instanceId:N}";
             var variables = environment.Keys.SelectMany(name => new[] { "--env", name });
             return new AdapterProcess(
-                ChildProcess.Start("docker", ["run", "--rm", "--name", container, "--network", "host", .. variables, image], environment, _ => { }),
+                ChildProcess.Start("docker", ["run", "--rm", "--name", container, "--network", "host", .. variables, image], environment, _ => changed()),
                 container, cache);
         }
 
         environment["ZWave__ZwaveJsServerEntryPoint"] = Path.Combine(BuildOutput.ZwaveJsBundle, "node_modules/@zwave-js/server/dist-cjs/bin/server.js");
         environment["ZWave__CacheDirectory"] = cache.FullName;
         environment["ZWave__KeyHashStateFile"] = Path.Combine(cache.FullName, ".key-hash");
-        return new AdapterProcess(ChildProcess.Start("dotnet", [BuildOutput.AdapterAssembly], environment, _ => { }), null, cache);
+        return new AdapterProcess(ChildProcess.Start("dotnet", [BuildOutput.AdapterAssembly], environment, _ => changed()), null, cache);
+    }
+
+    public async Task StopAsync()
+    {
+        var (command, arguments) = _container is null
+            ? ("kill", new[] { "-TERM", _process.Id.ToString() })
+            : ("docker", ["stop", _container]);
+        await using var stop = ChildProcess.Start(command, arguments, new Dictionary<string, string>(), _ => { });
+        await stop.WaitForExitAsync();
+        await _process.WaitForExitAsync();
     }
 
     private static int FreePort()

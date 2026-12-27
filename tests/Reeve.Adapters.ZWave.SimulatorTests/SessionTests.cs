@@ -23,7 +23,7 @@ public sealed class SessionTests(ZWaveSimulation simulation)
 
         (await simulation.StateAsync<LockDevice>(6, _ => true)).LockState.Should().Be(before.LockState);
         (await simulation.StateAsync<SensorDevice>(16, _ => true)).MotionDetected.Should().BeTrue();
-        simulation.Host.Services.DeviceEventSink.AvailabilityChanges.Should().BeEmpty();
+        simulation.Host.Services.DeviceEventSink.AvailabilityChanges.Should().NotContain(change => !change.Online && change.DeviceSourceId != ZWaveSimulation.SourceId(20));
     }
 
     [Fact]

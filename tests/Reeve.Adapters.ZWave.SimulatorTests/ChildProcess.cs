@@ -8,9 +8,13 @@ internal sealed class ChildProcess : IAsyncDisposable
     private readonly Process _process;
     private readonly ConcurrentQueue<string> _output = new();
 
+    private bool _disposed;
+
     private ChildProcess(Process process) => _process = process;
 
     public IReadOnlyList<string> Output => _output.ToArray();
+
+    public int Id => _process.Id;
 
     public StreamWriter Input => _process.StandardInput;
 
@@ -44,6 +48,7 @@ internal sealed class ChildProcess : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, true)) return;
         if (!_process.HasExited) _process.Kill(entireProcessTree: true);
         await _process.WaitForExitAsync();
         _process.Dispose();
