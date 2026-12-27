@@ -130,4 +130,17 @@ public sealed class AvailabilityTests : IDisposable
         await FluentActions.Awaiting(() => _plugin.SendDeviceCommandAsync("home:7", command, CancellationToken.None))
             .Should().ThrowAsync<KeyNotFoundException>().WithMessage("*has left the network*");
     }
+
+    [Fact]
+    public async Task The_diagnostics_count_the_dead_nodes_that_were_not_described()
+    {
+        await ReportAsync("workload:7", new() { [ZWaveStateTelemetryKeys.NodeReachable] = false });
+        (await UndescribedDeadNodesAsync()).Should().Be(1);
+
+        await ReportAsync("workload:7", new() { [ZWaveStateTelemetryKeys.NodeReachable] = true });
+        (await UndescribedDeadNodesAsync()).Should().Be(0);
+    }
+
+    private async Task<object?> UndescribedDeadNodesAsync() =>
+        (await _plugin.CollectAsync(CancellationToken.None))["undescribedDeadNodeCount"];
 }

@@ -408,6 +408,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
             ["controllerReady"] = _controller?.Ready,
             ["adapterInstanceId"] = _adapterInstanceId,
             ["knownNodeCount"] = _deviceRegistry.Count,
+            ["undescribedDeadNodeCount"] = _deadNodes.Keys.Count(nodeId => !_deviceRegistry.ContainsKey(BuildSourceId(nodeId))),
             ["commandFacadeGranted"] = _commandSender is not null
         };
         return Task.FromResult(data);

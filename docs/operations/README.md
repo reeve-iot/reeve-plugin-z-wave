@@ -220,7 +220,8 @@ Inside the container, `GET /healthz` and `GET /readyz` on port 8081 return 200 `
 healthy and its WebSocket is connected, and 503 otherwise.
 
 The plugin's health follows the controller. Its diagnostics report `adapterOnline`, `controllerReady`, `adapterInstanceId`,
-`knownNodeCount` and `commandFacadeGranted`.
+`knownNodeCount`, `undescribedDeadNodeCount` and `commandFacadeGranted`. `undescribedDeadNodeCount` counts the dead nodes
+that the adapter could not describe since the plugin started; the adapter log names them.
 
 | Health | Meaning |
 |---|---|

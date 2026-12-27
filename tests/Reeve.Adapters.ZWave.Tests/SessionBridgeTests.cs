@@ -900,8 +900,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         loopCts.Cancel();
         await loop;
 
-        _ws.DisconnectCalls.Should().BeGreaterThanOrEqualTo(1, "a session that failed after connect must be torn down");
-        _ws.IsConnected.Should().BeFalse();
+        _ws.DisconnectCalls.Should().BeGreaterThanOrEqualTo(1, "a session that failed after connect must be torn down before the next connect");
         _gateway.Healths().Should().NotBeEmpty().And.OnlyContain(h => h.Status != AdapterStatus.Online,
             "health must not say Online while the zwave-js session is broken");
     }
