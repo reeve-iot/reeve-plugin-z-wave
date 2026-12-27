@@ -54,6 +54,13 @@ on every connect and sends it as a bearer header only. It reports its health onl
 `Online` while the subprocess is healthy, the WebSocket is connected and the node inventory has been replayed, otherwise
 `Degraded` with the last error. The health metadata carries whether the network keys are configured, never the keys.
 
+The last error is the error zwave-js threw, taken from the server's output, else the exit code. The host does not hand
+health frames to the plugin, so the adapter also publishes the controller's status as a state frame, described under
+[availability](#availability).
+
+The supervisor does not start the server at all when the network keys are incomplete, malformed or repeated. The keys
+are optional as a set, but a network that has secure nodes must never come up without them.
+
 On connecting to zwave-js the adapter requests API schema 35 and calls `start_listening`, which returns the whole known
 network. It replays that as discovery, so a restart does not leave Reeve with an empty snapshot until each node reports.
 A failure after the connection is made, in that handshake or while handling a message, closes the socket and the adapter
@@ -75,10 +82,29 @@ Mode (0x40), Thermostat Setpoint (0x43), Central Scene (0x5B), Door Lock (0x62),
 (0x80). Live value updates of every other class still flow, except User Code (0x63), User Credential (0x83) and any
 value zwave-js marks secret: a lock's codes and credentials never leave the adapter, and the plugin drops them too.
 
+Each value frame carries the unit zwave-js reported last. A sensor can change its unit after the interview, and
+zwave-js then sends `metadata updated` before the value; the adapter republishes the node's discovery, because a
+setpoint command converts by the unit in it.
+
+The controller itself is a node in zwave-js. The adapter leaves it out of discovery.
+
+zwave-js reports a low battery as a notification without a value. The adapter turns it into the Battery value `isLow`.
+
 The workload session has no node-removal frame. When a node is excluded, the adapter drops it from the snapshot and
 sends one state frame whose telemetry is only `nodeRemoved: true`. The plugin forgets the node and marks its device
 unavailable. The frame is not replayed, so an exclusion made while the adapter has no session leaves the device as it
 was.
+
+#### Availability
+
+Two state frames carry availability instead of a value. `nodeReachable` follows the node status of zwave-js: false when
+the node is dead, true when it is alive again. `controllerReady`, with `controllerError` as the cause, has the external
+id `<instance>:controller`: false when the connection to zwave-js is lost or the server cannot start, true once the
+node inventory has been replayed. Both are part of the snapshot, after the values, because a value marks a device
+online. A starting adapter publishes no controller status until it knows one.
+
+The plugin passes `nodeReachable` on as the device's availability. On `controllerReady: false` it marks every device it
+knows unavailable and reports itself `Unhealthy` with the cause.
 
 #### Inclusion
 
@@ -91,17 +117,22 @@ PIN. The adapter keeps one inclusion status (`idle`, `waiting_for_device`, `gran
 `included`, `failed`), answers it to `inclusion_status`, and forwards `grant_security_classes` and
 `validate_dsk_and_enter_pin` only while the controller waits for them (`inclusion_phase_mismatch` otherwise). An aborted
 bootstrap returns to waiting, because zwave-js still adds the node, with low security. A dropped zwave-js session fails
-a running inclusion.
+a running inclusion, and the adapter ends it on the controller when it is connected again.
 
-One inclusion runs at a time, owned by the flow id that began it. A 30-second lease covers the wait for a device: every
-`inclusion_status` poll carrying the owner's id renews it. `begin_inclusion` is refused with
-`inclusion_already_running`, and the open inclusion stays untouched, while the status is `grant_security_classes` or
-`validate_dsk`, or `waiting_for_device` with a live lease. When the lease has run out, a new `begin_inclusion` stops the
-old inclusion and takes over. While an inclusion is open, a poll, grant, PIN or stop carrying another flow's id is
-refused with `inclusion_phase_mismatch`; a request without a flow id, and a stop sent when no inclusion is open, always
-applies. Because zwave-js ignores `stopInclusion` once it has found the node, a stop at the grant or PIN step first
-answers the pending request with no granted classes or an invalid PIN, so zwave-js aborts the bootstrap at once and the
-node joins without security.
+One inclusion runs at a time, owned by the flow id that began it. `begin_inclusion` is refused with
+`inclusion_already_running` while one is open. While an inclusion is open, a poll, grant, PIN or stop carrying another
+flow's id is refused with `inclusion_phase_mismatch`; a request without a flow id, and a stop sent when no inclusion is
+open, always applies.
+
+An open inclusion lets any device join, and zwave-js never ends it by itself, so the adapter does. A 30-second lease
+covers the wait for a device: every `inclusion_status` poll carrying the owner's id renews it, and when it runs out the
+adapter stops the inclusion and reports `failed`. A stop the controller did not confirm is sent again after another 30
+seconds, and until then a new inclusion is refused. The grant and PIN steps have no lease, because zwave-js limits them
+itself. When the adapter stops, it ends an open inclusion first, within 5 seconds.
+
+Because zwave-js ignores `stopInclusion` once it has found the node, a stop at the grant or PIN step first answers the
+pending request with no granted classes or an invalid PIN, so zwave-js aborts the bootstrap at once and the node joins
+without security.
 
 The adapter sends zwave-js one begin or stop at a time and waits for its answer. A begin that overlaps a finishing stop
 would never be answered, because zwave-js discards every inclusion task when the stop ends.
@@ -116,9 +147,9 @@ with no command class the plugin maps.
 
 The `include-device` instance action (**Add a Z-Wave device**) runs inclusion as a flow. It sends `begin_inclusion`,
 polls `inclusion_status` once a second, turns a grant request into a form of the requested security classes and a PIN
-request into a PIN form, and sends the answers back. Every step awaits the adapter's answer, which arrives only on the
-backend replica that holds the adapter's session. A flow the host ends, and a flow that fails after `begin_inclusion`,
-sends `stop_inclusion` with its flow id, because zwave-js keeps inclusion open with no timeout of its own.
+request into a PIN form, and sends the answers back. A flow the host ends, and a flow that fails after
+`begin_inclusion`, sends `stop_inclusion` with its flow id and waits for the answer, so that the next flow finds the
+controller free.
 
 The plugin has no other instance action.
 
@@ -135,6 +166,9 @@ A redescribe without an interview returns the plugin's current view of the node.
 `refresh_info`, waits for the node's `interview completed` event, reads that node from `start_listening` and publishes
 it as a discovery frame, so the replicas that do not hold the session learn it too. The adapter allows two minutes for
 the interview. A final interview failure answers not ready at once.
+
+Every command awaits the adapter's answer, and a refusal or a missing answer fails the command. The host carries an
+awaited command to the backend replica that holds the session, so the plugin does not forward it.
 
 Only the backend replica that holds the adapter's session receives its frames, but a typed command is translated on
 whichever replica serves the request, against the device registry the discovery frames build. The plugin therefore
@@ -178,7 +212,8 @@ tests matters.
 | A name with `volatile organic` | VOC |
 | `soil humidity` or `soil moisture` | Soil moisture |
 
-A Meter scale is matched most specific first. `kWh` is energy. `kVAh`, `kVarh`, `kVar`, power factor and pulse counts
+A Meter scale is matched most specific first. A scale that counts production (`_Produced`) never shares a key with
+consumption: it becomes `energy_produced`, `power_produced` and so on, as an unmapped property. `kWh` is energy. `kVAh`, `kVarh`, `kVar`, power factor and pulse counts
 are not mapped. After those, `W`, `V` and `A` are power, voltage and current, matched as whole unit names (`W`, `_W_`, a
 `_W` suffix) and not as substrings, so a scale such as `kVAh` never reads as voltage or current.
 
@@ -205,6 +240,13 @@ A Multilevel Sensor reading in a unit Reeve does not use, such as VOC in ppm, il
 milliampere, is an unmapped property with its own unit. Formaldehyde, which Z-Wave reports in mol/m³, converts to
 µg/m³.
 
+### Several endpoints
+
+A Reeve device has one field per reading. When several endpoints of a node report the same reading, the field shows the
+lowest endpoint, and each other endpoint is an unmapped property `<reading>_ep<n>` with its own name and unit, for
+example `temperature_ep2`. Smoke, carbon monoxide and gas are the exception: a detection on any endpoint is a detection.
+Binary Switch endpoints are [channels](#switch-channels) instead.
+
 ### State
 
 Power, voltage and current can arrive on either the Multilevel Sensor or the Meter command class and share one key
@@ -214,7 +256,8 @@ because zwave-js encodes the scale as a numeric property key and the value-updat
 readings of a switch are not part of its typed state.
 
 Only the values that carry the current state are read: `currentValue` of Binary and Multilevel Switch, the components of
-`currentColor`, `currentMode` of Door Lock, `mode`, `setpoint`, and `level` and `isLow` of Battery. Other values of
+`currentColor`, `currentMode` of Door Lock, `mode`, `setpoint`, and `level` and `isLow` of Battery. A low battery warning holds until
+the battery reports a level again. Other values of
 those command classes, such as `targetValue`, `duration` or a lock's `doorStatus`, are dropped, because they would overwrite
 the state.
 
@@ -227,9 +270,8 @@ heating one. The target temperature is the heating setpoint, else the cooling on
 because a setpoint write without a type is rejected. A setpoint with no type is read-only. The typed state of a
 thermostat carries the mode, the current temperature and the target temperature, not a separate cooling setpoint.
 
-Temperatures are Celsius in Reeve. Discovery records the unit zwave-js reports on temperature and setpoint values (`°C`
-or `°F`). The parser converts a `°F` reading to Celsius, and the command translator converts a Celsius setpoint to
-Fahrenheit, rounded to 0.1, for a `°F` thermostat.
+Temperatures are Celsius in Reeve. The mapper converts every reading and setpoint by the unit in its own frame. The
+command translator converts a Celsius setpoint to Fahrenheit, rounded to 0.1, when discovery names `°F` for it.
 
 A lock's numeric mode maps as follows. Mode 254, an absent value and any other value are `unknown`, because the contract
 requires a lock state.
@@ -256,12 +298,15 @@ A detector combines the variables of its alarm notifications, so an idle mainten
 |---|---|
 | Sensor status, Combustible gas status, Toxic gas status | detected |
 | Alarm status 6 (smoke, CO) | muted |
-| Alarm status 3 (smoke) or 5 (gas), Test status | test |
+| Alarm status 3 (smoke) or 5 (gas) | test |
 | Maintenance status | end of life |
 | Periodic inspection status, Dust in device status | fault |
 
+The CO alarm's Test status holds the result of the last test and never returns to idle: 1 (passed) is no fault and 2
+(failed) is a fault until a test passes.
+
 The alarm state is `critical` while anything is detected, else `warning` during a test, at end of life or with a
-fault, else `normal`.
+fault, else `normal`. Every other variable in the table returns to idle in zwave-js.
 
 Lights are discovered, with a brightness range advertised in canonical percent (zwave-js uses 0 to 99, where 99 is 100
 percent). A light's features are not controllable, its state is not converted and takes Reeve's raw path, and lights
@@ -274,9 +319,9 @@ endpoint index. Endpoint 0, and an absent endpoint, is the root device. A root-o
 and the root command route, and when positive endpoints exist, endpoint 0 updates do not override them. The plugin
 accumulates channel state by feature key before it publishes, because the host replaces the whole typed state. A
 discovery snapshot fills only channels that have no reported value yet. A channel's name comes from the endpoint label,
-else a non-generic value label, else `Channel N`.
+else it is `Channel N`.
 
-Only Binary Switch endpoints become channels. Multi-endpoint dimmers, meters and sensors stay one device. A switch
+Only Binary Switch endpoints become channels. Multi-endpoint dimmers, meters and sensors stay [one device](#several-endpoints). A switch
 whose Binary Switch endpoints do not include 1, for example outputs on 3 and 4, has no `channels[1]`, and Reeve records
 a change like that as a breaking model change for automations that reference it.
 
@@ -294,7 +339,7 @@ zwave-js value writes:
 | Climate | target, heating or cooling temperature | Thermostat Setpoint `setpoint` of the matching type |
 
 A reported-only state, such as a jammed or unknown lock, throws instead of producing a wire value. A command
-for a device type that is not controllable writes nothing. A command for a node the plugin has not discovered throws.
+for a device type that is not controllable, or for a capability the device does not have, throws. A command for a node the plugin has not discovered throws.
 Sensitivity is never available, because it needs the Configuration command class, which the adapter does not forward,
 and neither is gas or CO concentration.
 
@@ -309,8 +354,8 @@ and neither is gas or CO concentration.
 - The adapter commands are `zwave.set_value` and `zwave.control`. Control actions are `begin_inclusion`,
   `stop_inclusion`, `inclusion_status`, `grant_security_classes`, `validate_dsk_and_enter_pin` and `refresh_info`. Their
   error codes are `s2_inclusion_disabled`, `zwavejs_server_not_ready`, `unknown_node`, `protocol_error`,
-  `invalid_strategy`, `inclusion_phase_mismatch`, `inclusion_already_running` and `set_value_failed`, which means that
-  zwave-js or the node refused a value. The adapter also answers
+  `invalid_strategy`, `inclusion_phase_mismatch`, `inclusion_already_running`, `set_value_failed`, which means that
+  zwave-js or the node refused a value, and `command_timed_out`. The adapter also answers
   `unknown_command`, `invalid_payload`, `handler_error` and `unknown_action`.
 
 ## Known limitations
@@ -318,6 +363,11 @@ and neither is gas or CO concentration.
 - Device removal does not propagate: an excluded node's device stays, unavailable, until you remove it in Reeve.
 - Reeve has no action to exclude a node, rebuild routes or remove a failed node.
 - Lights have no command path and no typed state.
+- Window coverings are not supported: a Window Covering node is an unknown device, and a motor on Multilevel Switch is a
+  light.
+- The serial port must be a path under `/dev`, so a controller reached over the network cannot be used.
 - The Meter mapping covers kWh, W, V and A only.
 - A node confirms a refused command only when it supports Supervision. Without it, zwave-js reports the command as sent,
   and only the node's next state report shows the outcome.
+- A node that answers a supervised command with "working" counts as having taken it. zwave-js does not report a later
+  failure to its clients; the next state report shows it.

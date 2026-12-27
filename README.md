@@ -17,7 +17,8 @@ Reeve deploys the adapter itself, from the `zwave-adapter` workload that the plu
 - A Reeve host that provides SDK 1.16.0 or a later 1.x, with a workload provider (Kubernetes, Docker or Manual) for the
   adapter.
 - A Z-Wave USB controller that zwave-js supports, attached to a `linux/amd64` or `linux/arm64` node. Use a stable
-  `/dev/serial/by-id/...` path for it.
+  `/dev/serial/by-id/...` path for it. Reeve accepts only a path under `/dev`, so a controller reached over the network
+  (`tcp://...`) cannot be used.
 - The adapter runs as root, because it opens the serial device. The plugin manifest declares this and Reeve asks for
   consent at install.
 - Optional: the four Z-Wave network keys, which secure (S0 and S2) inclusion needs.
@@ -40,9 +41,9 @@ Set these parameters when you install or edit the plugin instance:
 
 | Parameter | Required | Effect |
 |---|---|---|
-| `serialPort` | yes | Path to the controller, for example `/dev/serial/by-id/usb-Zooz_800...`. |
+| `serialPort` | yes | Path to the controller under `/dev`, for example `/dev/serial/by-id/usb-Zooz_800...`. |
 | `nodeSelector` | no | Node that holds the controller, as `key=value`. Defaults to `reeve-iot.dev/has-zwave-radio=true`. |
-| `s0Legacy`, `s2Unauthenticated`, `s2Authenticated`, `s2AccessControl` | no | The four network keys, each 32 hexadecimal characters. Secure inclusion needs all four. |
+| `s0Legacy`, `s2Unauthenticated`, `s2Authenticated`, `s2AccessControl` | no | The four network keys, each 32 hexadecimal characters and all different. Enter all four or none; secure inclusion needs them. |
 
 Then run the **Add a Z-Wave device** action on the plugin instance and put the device into inclusion mode. The
 [operations guide](docs/operations/README.md) covers keys, pairing, upgrades and troubleshooting.
@@ -53,6 +54,13 @@ The plugin maps these Z-Wave command classes: Binary Switch, Multilevel Switch, 
 Multilevel Sensor, Meter, Notification, Battery, Door Lock, Thermostat Mode, Thermostat Setpoint and Central Scene.
 Switches (including multi-endpoint switches as channels), door locks and thermostats can be controlled. Sensors,
 detectors, meters and scene controllers are read-only. Dimmers and lights are discovered but cannot be controlled.
+
+Window coverings are not supported. A cover that uses the Window Covering command class appears as an unknown device,
+and a motor or shade that uses Multilevel Switch appears as a light. Neither can be controlled.
+
+Reeve cannot exclude a device. A device excluded with another Z-Wave tool becomes unavailable in Reeve and stays listed
+until you remove it there.
+
 The [architecture overview](docs/architecture/README.md#device-mapping-rules) lists every rule.
 
 ## Documentation

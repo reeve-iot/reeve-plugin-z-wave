@@ -20,16 +20,22 @@ its release is signed with the Reeve publisher's ML-DSA-65 key.
   device whose values stay raw.
 - Control of switches, door locks and thermostats. A switch with several Binary Switch endpoints appears as one
   channel per endpoint. Thermostat temperatures convert between Celsius and Fahrenheit, and setpoints are typed
-  (heating and cooling).
+  (heating and cooling). A command that the device refuses or does not answer, or that finds no controller, fails with
+  the reason, and so does a command for a device the plugin cannot control.
+- Availability: a node that zwave-js marks as dead is unavailable, and a lost controller makes every device unavailable
+  and the plugin unhealthy, with the cause in its health.
 - Sensor readings for temperature, humidity, illuminance, CO2, particulate matter, formaldehyde, soil moisture,
   noise, UV, power, energy, voltage, current, contact, motion, occupancy, leak, vibration and tamper, with accumulated
-  energy converted to watt-hours. A reading in a unit Reeve does not use, such as VOC in ppm, keeps its own unit as an
+  energy converted to watt-hours, and a low battery warning. Produced energy and power stay apart from consumed, and
+  each endpoint of a node keeps its own reading, both as unmapped properties. A reading in a unit Reeve does not use, such as VOC in ppm, keeps its own unit as an
   unmapped property.
 - Central Scene button presses as device events: single, double and triple click, hold and release.
 - The **Add a Z-Wave device** instance action, with secure (S2, or S0 for devices that need it) and insecure
-  inclusion, a security class grant step, a PIN step for the device key, and a refusal of secure inclusion until all
-  four network keys are configured.
-- Network key handling by environment variable only, with a one-way hash that flags changed keys at start-up.
+  inclusion, a security class grant step, a PIN step for the device key, and a refusal of secure inclusion without
+  network keys. An inclusion ends on the controller when the action ends, when the adapter stops, and after 30 seconds
+  without a sign of the action.
+- Network key handling by environment variable only, with a one-way hash that flags changed keys at start-up. An
+  incomplete, malformed or repeated key is refused by name before zwave-js starts.
 - Redescribe with an interview refresh for a node.
 - A supervised `zwave-js-server` with restart backoff and crash-loop reporting, a health endpoint on port 8081, and
   the `reeve_zwave_*` metric instruments.

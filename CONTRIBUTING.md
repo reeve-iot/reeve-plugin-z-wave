@@ -91,7 +91,8 @@ option; Reeve accepts only a path under `/dev` for that parameter. The network k
 
 `Simulator/network.cjs` describes the nodes and takes instructions from the tests over standard input. It also works
 around what the mock server lacks: it splits TCP chunks into serial frames, answers Battery and Central Scene queries,
-keeps the state of each endpoint, and repeats the S2 key confirmation until the PIN is entered, as a device does.
+keeps the state of each endpoint, and repeats the S2 key confirmation until the PIN is entered, as a device does. Most
+tests share one network; the ones that stop the adapter or unplug the controller start a small network of their own.
 
 To run the same suite against an image, name it in `ZWAVE_ADAPTER_IMAGE`:
 
@@ -128,11 +129,12 @@ you edit them by hand, and give the two Node stages the same digest.
 
 1. Move the changes under a new version heading in `CHANGELOG.md` and give it the release date, as
    `## [X.Y.Z] - YYYY-MM-DD`. The release fails on a heading without a date.
-2. Merge to `main`, then push the tag `vX.Y.Z`. The tag sets the version of both artefacts.
+2. Merge to `main`, then push the tag `vX.Y.Z` on that commit. The release fails when the tagged commit is not on
+   `main`. The tag sets the version of both artefacts.
 
 The Release workflow (`.github/workflows/release.yml`) runs on that tag:
 
-1. It runs CI.
+1. It checks that the tagged commit is on `main`, then runs CI.
 2. At the same time it builds the adapter image without a cache, natively for `linux/amd64` on `ubuntu-latest` and for
    `linux/arm64` on `ubuntu-24.04-arm`. When both images are built, a job in the `release` environment checks that the
    `REEVE_PLUGIN_SIGNING_KEY` secret is the Reeve publisher key, writes the OCI image index that lists both
