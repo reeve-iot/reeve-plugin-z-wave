@@ -24,12 +24,28 @@ env:
   SOURCE_URL: https://github.com/reeve-iot/reeve-plugin-z-wave
 
 jobs:
+  check-tag:
+    name: Check that the tag is on main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare with main
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }
+
   ci:
     name: CI
+    needs: check-tag
     uses: ./.github/workflows/ci.yml
 
   build-image:
     name: Build the adapter image (${{ matrix.arch }})
+    needs: check-tag
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
