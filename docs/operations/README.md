@@ -4,10 +4,11 @@ How to install, configure, upgrade and monitor the Z-Wave integration.
 
 ## Requirements
 
-- Reeve 1.1.0 or later. The plugin's floor is the `minBackendVersion` in `reeve-plugin.json`. The plugin needs the
+- A Reeve host that provides SDK 1.16.0 or a later 1.x. The plugin's floor is the `minSdkVersion` in `reeve-plugin.json`. The plugin needs the
   permissions `workloads.deploy` and `workloads.command`, both required.
 - A Z-Wave USB controller that zwave-js supports, attached to a `linux/amd64` or `linux/arm64` node, and visible there
-  as a serial device. Prefer a stable `/dev/serial/by-id/...` path over `/dev/ttyUSB0`. The controller's firmware is not part
+  as a serial device. Prefer a stable `/dev/serial/by-id/...` path over `/dev/ttyUSB0`. Reeve accepts only a path under
+  `/dev`, so a controller reached over the network (`tcp://...`) cannot be used. The controller's firmware is not part
   of the image.
 - A workload provider (Kubernetes, Docker or Manual) that can pass a host serial device through, run the container as
   root and pin the workload to that node.
@@ -60,7 +61,7 @@ variable, except `nodeSelector`, which only places the workload.
 | Parameter | Environment variable | Required | Default | Effect |
 |---|---|---|---|---|
 | `nodeSelector` | none | no | `reeve-iot.dev/has-zwave-radio=true` | Pins the adapter to the node that holds the controller, as `key=value`, for example `kubernetes.io/hostname=worker02`. |
-| `serialPort` | `ZWave__SerialPort` | yes | none | Path to the controller, mounted into the container. Reeve can discover the device paths on the node, or you can enter one. |
+| `serialPort` | `ZWave__SerialPort` | yes | none | Path to the controller under `/dev`, mounted into the container. Reeve can discover the device paths on the node, or you can enter one. |
 | `s0Legacy` | `ZWave__NetworkKeyS0` | no | none | The S0 network key. |
 | `s2Unauthenticated` | `ZWave__NetworkKeyS2Unauthenticated` | no | none | The S2 Unauthenticated key. |
 | `s2Authenticated` | `ZWave__NetworkKeyS2Authenticated` | no | none | The S2 Authenticated key. |
@@ -91,8 +92,8 @@ managed deployment only the variables above are set; the rest keep their default
 | `ZwaveJsServerPort` | `3000` | Port of the embedded `zwave-js-server`. It listens on the container's loopback interface only and does not advertise itself over mDNS, so nothing outside the container can reach its unauthenticated API. |
 | `CacheDirectory` | `/var/lib/zwave-js` | Working directory of `zwave-js-server`: the zwave-js network cache and the key-free server config file. It must be persistent. |
 | `KeyHashStateFile` | `/var/lib/zwave-js/.key-hash` | One-way hash of the network keys, for change detection. |
-| `NetworkKeyS0`, `NetworkKeyS2Unauthenticated`, `NetworkKeyS2Authenticated`, `NetworkKeyS2AccessControl` | unset | 32-hexadecimal-character keys. They count only when all four are present and valid. |
-| `StatePublishInterval` | `00:00:30` | How often the connected adapter re-checks the health of `zwave-js-server` and reports a change. Values are never re-sent on a timer: each change is sent once, and the snapshot on every session reconnect re-establishes the current state. |
+| `NetworkKeyS0`, `NetworkKeyS2Unauthenticated`, `NetworkKeyS2Authenticated`, `NetworkKeyS2AccessControl` | unset | 32-hexadecimal-character keys. Either none is set, or all four are valid and different. |
+| `StatePublishInterval` | `00:00:30` | How often the connected adapter re-checks the health of `zwave-js-server` and reports a change. A lost connection is reported at once. Values are never re-sent on a timer: each change is sent once, and the snapshot on every session reconnect re-establishes the current state. |
 | `AppVersion` | `0.0.0-dev` | Application version echoed in HELLO. The image sets `REEVE_APP_VERSION` to its release version, and `REEVE_APP_VERSION` takes precedence over this setting. |
 | `Supervisor__BackoffInitialSeconds`, `Supervisor__BackoffMaxSeconds` | `1`, `30` | Restart backoff of the `zwave-js-server` subprocess. |
 | `Supervisor__CrashLoopWindowSeconds`, `Supervisor__CrashLoopMaxCrashes` | `60`, `3` | Crashes inside the window before the adapter reports a crash loop. It clears once the crashes are older than the window. |
@@ -115,8 +116,11 @@ Reeve injects these for a managed deployment. The token and the network keys are
 Z-Wave Security 2 needs four independent 16-byte keys, which you supply: S0, S2 Unauthenticated, S2 Authenticated and
 S2 Access Control. Generate each with `openssl rand -hex 16`. Each value must be exactly 32 hexadecimal characters.
 
-The adapter treats the keys as configured only when all four are present and valid. Otherwise it starts, logs
-`s2_inclusion_disabled` and refuses every inclusion strategy except `Insecure`, before any call reaches the controller.
+Leave all four empty, or enter all four. When one is missing, is not 32 hexadecimal characters or repeats another, the
+adapter does not start `zwave-js-server`: a network that has secure devices must not run without its keys. The plugin
+instance is then `Unhealthy` and its health names the field. Correct the parameter and Reeve redeploys the adapter.
+
+Without keys the adapter logs `s2_inclusion_disabled` and refuses every inclusion strategy except `Insecure`, before any call reaches the controller.
 Each refusal counts in `reeve_zwave_s2_disabled_rejections_total`. Use insecure inclusion for testing or for devices
 with no secure support.
 
@@ -139,8 +143,9 @@ appear.
 1. Run the **Add a Z-Wave device** action on the plugin instance. Choose **Secure** or **Insecure**. Secure needs all
    four network keys; the device gets S2 when it supports it and S0 only when it needs it.
 2. While the action waits for the device, put the device into inclusion mode as its manual describes, usually with a
-   button. Inclusion stays open until a device joins or the action is cancelled. Cancelling it, or the action failing,
-   stops inclusion on the controller.
+   button. Inclusion stays open while the action waits. It ends on the controller when the action is cancelled or
+   fails, when the adapter stops, and after 30 seconds without a sign of the action, for example because the browser was
+   closed or the phone was locked.
 3. A secure device asks for security classes. The action lists the classes it requests; clear any you do not want to
    grant. Refusing all of them includes the device without security.
 4. For S2 Authenticated or S2 Access Control the action shows the end of the device's key (DSK) and asks for its first
@@ -152,16 +157,30 @@ appear.
    tool that can use the controller while the adapter is stopped, then run the action again. The device appears in Reeve
    once its interview finishes, which can take minutes for a battery device that sleeps.
 
-Only one inclusion runs at a time. Starting a second one while the first is open is refused, unless the first is still
-waiting for a device and its action has not polled the adapter for 30 seconds. Then the new one takes over.
-
-The action talks to the adapter through the backend replica that holds the adapter's session. On a backend with
-several replicas, a step served by another replica reports that the adapter has no live session on this server; start
-the action again.
+Only one inclusion runs at a time. Starting a second one while the first is open is refused,
+and so is starting one while the adapter reconnects to zwave-js. When the controller never answers the start, the action
+gives up after 20 seconds, and the adapter can take 40 seconds until it accepts the next one.
 
 **Add a Z-Wave device** is the plugin's only instance action. Reeve has no action to exclude a device, rebuild routes
 or remove a failed node; use another Z-Wave tool for those. When a node leaves the network, its device is marked
 unavailable and is not deleted; remove the device in Reeve.
+
+## Commands and availability
+
+A command succeeds only when zwave-js reports that the device took it. Reeve shows it as failed, with the reason, when
+the device refuses it or does not acknowledge it or when the controller is not available, and as timed out when no
+answer comes within 15 seconds. A sleeping device can still take a timed-out command when it wakes up. The host carries
+the command to whichever backend replica holds the adapter's session.
+
+Without Supervision a device only acknowledges that it received a command, and a device that answers "working" (a slow
+lock, for example) can still fail later. In both cases its next state report shows the outcome.
+A command that times out, or whose connection is lost before the answer, may have been carried out too, and its error
+says so.
+
+A node that zwave-js marks as dead is unavailable in Reeve until it answers again. It stays the device it was, also when
+the adapter restarts meanwhile. When the controller is lost, every
+device becomes unavailable until the adapter has it back. zwave-js itself needs about 10 seconds to give up on a lost
+controller, and about 10 more until the health names the cause. A battery device that sleeps stays available.
 
 ## Cache volume
 
@@ -178,7 +197,7 @@ which suits a controller that cannot move.
 Install the new plugin version. Reeve replaces the plugin and redeploys the adapter at the image digest stamped into
 that release. The plugin and the adapter always come from the same `vX.Y.Z` release. The cache volume carries over.
 
-Install a version whose `minBackendVersion` your Reeve satisfies. Changing the network keys is not an upgrade step, it
+Install a version whose `minSdkVersion` your Reeve satisfies. Changing the network keys is not an upgrade step, it
 means including every secure node again (see [Changing the keys](#changing-the-keys)).
 
 ## Health and metrics
@@ -192,9 +211,15 @@ follows the session, and a plugin whose adapter session has been absent for 180 
 Inside the container, `GET /healthz` and `GET /readyz` on port 8081 return 200 `{"status":"ok"}` while the subprocess is
 healthy and its WebSocket is connected, and 503 otherwise.
 
-The plugin's health is `Healthy`, or `Degraded` when it was not granted `workloads.command`, because it then cannot
-command the adapter. Its diagnostics report `adapterOnline`, `adapterInstanceId`,
+The plugin's health follows the controller. Its diagnostics report `adapterOnline`, `controllerReady`, `adapterInstanceId`,
 `knownNodeCount` and `commandFacadeGranted`.
+
+| Health | Meaning |
+|---|---|
+| `Healthy` | The adapter is connected to the controller. |
+| `Unhealthy` | The controller is not available. The message carries the cause, for example the serial port error of zwave-js or the refused network key. |
+| `Degraded` | The plugin was not granted `workloads.command`, so it cannot command the adapter. |
+| `Unknown` | The adapter has not reported its controller yet, has no session with Reeve, or has its session on another backend replica. The message says which. The plugin checks the session every 10 seconds. |
 
 The adapter records these counters on the .NET meter `Reeve.Adapters.ZWave`. It ships no exporter, so a collector in
 the process has to read them.

@@ -8,6 +8,7 @@ using Reeve.Adapters.ZWave.Contracts;
 using Reeve.Contracts;
 using Reeve.Contracts.Devices.Canonical;
 using Reeve.PluginAbstractions;
+using Reeve.PluginAuthoring.TestKit;
 using Xunit;
 
 namespace Reeve.Plugins.ZWave.Tests;
@@ -270,6 +271,22 @@ public sealed class TelemetryIngestorTests
             CancellationToken.None);
 
         sink.RawStates.Should().BeEmpty("a lock's codes are physical-access secrets");
+    }
+
+    [Fact]
+    public async Task Only_the_current_mode_of_a_lock_changes_its_state()
+    {
+        using var host = new FakePluginHostServices();
+        var plugin = new ZWavePlugin(Guid.NewGuid(), new Dictionary<string, string>(), host);
+        await plugin.IngestDiscoveredDeviceAsync(TestFrames.Discovered(6, [Descriptor("Door Lock", 0x62, 0, "currentMode")]));
+
+        await plugin.IngestDeviceStateAsync(TestFrames.State(6, 0x62, "Door Lock", "currentMode", null, 255));
+        await plugin.IngestDeviceStateAsync(TestFrames.State(6, 0x62, "Door Lock", "targetMode", null, 0));
+        await plugin.IngestDeviceStateAsync(TestFrames.State(6, 0x62, "Door Lock", "doorStatus", null, "open"));
+
+        host.DeviceEventSink.CanonicalStateChanges.Should().ContainSingle()
+            .Which.State.Should().BeOfType<LockDevice>().Which.LockState.Should().Be(LockStateTokens.Locked);
+        host.DeviceEventSink.StateChanges.Should().BeEmpty();
     }
 
     [Fact]

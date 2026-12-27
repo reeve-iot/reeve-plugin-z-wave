@@ -21,4 +21,9 @@
     <ProjectReference Include="..\..\src\Reeve.Adapters.ZWave\Reeve.Adapters.ZWave.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\ChangeSignal.cs" LinkBase="Shared" />
+    <Compile Include="..\Shared\SessionTestGateway.cs" LinkBase="Shared" />
+  </ItemGroup>
+
 </Project>

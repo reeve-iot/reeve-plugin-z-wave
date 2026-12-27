@@ -13,6 +13,10 @@ internal sealed class FakeZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public event Func<string, Task>? Disconnected;
 #pragma warning restore CS0067
     public event Func<ZwaveJsInclusionEvent, Task>? InclusionProgress;
+    public event Func<int, bool, Task>? NodeReachabilityChanged;
+    public event Func<NodeValueUnitEvent, Task>? NodeValueUnitReported;
+
+    public Action? Changed { get; set; }
 
     public ZwaveJsResultEnvelope NextResult { get; set; } = new("m", true, null, null, null);
     public NodeSetValueArgs? LastSetValue { get; private set; }
@@ -24,8 +28,10 @@ internal sealed class FakeZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public Func<Task<ZwaveJsResultEnvelope>>? StopInclusionResponder { get; set; }
     public List<(string Command, object? Args)> SentCommands { get; } = [];
     public Func<NodeSetValueArgs, ZwaveJsResultEnvelope>? SetValueResponder { get; set; }
+    public Func<CancellationToken, Task<ZwaveJsResultEnvelope>>? SetValueCompletion { get; set; }
     public Func<int, CancellationToken, Task<ZwaveJsResultEnvelope>>? RefreshResponder { get; set; }
     public Func<int, CancellationToken, Task<NodeInfo?>>? CurrentNodeInfoResponder { get; set; }
+    public Func<Task>? AfterNodeRead { get; set; }
     private readonly Dictionary<int, NodeInfo> _currentNodes = new();
 
     public Task RaiseValueUpdatedAsync(NodeValueUpdatedEvent evt) => NodeValueUpdated?.Invoke(evt) ?? Task.CompletedTask;
@@ -38,6 +44,8 @@ internal sealed class FakeZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public Task RaiseInterviewCompletedAsync(int nodeId) => NodeInterviewCompleted?.Invoke(nodeId) ?? Task.CompletedTask;
     public Task RaiseInterviewFailedAsync(int nodeId, bool isFinal = false) => NodeInterviewFailed?.Invoke(nodeId, isFinal) ?? Task.CompletedTask;
     public Task RaiseDisconnectedAsync(string reason) => Disconnected?.Invoke(reason) ?? Task.CompletedTask;
+    public Task RaiseNodeReachabilityChangedAsync(int nodeId, bool reachable) => NodeReachabilityChanged?.Invoke(nodeId, reachable) ?? Task.CompletedTask;
+    public Task RaiseNodeValueUnitReportedAsync(NodeValueUnitEvent evt) => NodeValueUnitReported?.Invoke(evt) ?? Task.CompletedTask;
     public Task RaiseInclusionProgressAsync(ZwaveJsInclusionEvent evt) => InclusionProgress?.Invoke(evt) ?? Task.CompletedTask;
 
     public int ConnectCalls { get; private set; }
@@ -47,6 +55,7 @@ internal sealed class FakeZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     {
         ConnectCalls++;
         IsConnected = true;
+        Changed?.Invoke();
         return Task.CompletedTask;
     }
     public bool RaiseDisconnectedOnDisconnect { get; set; }
@@ -76,15 +85,24 @@ internal sealed class FakeZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public Task<ZwaveJsResultEnvelope> NodeSetValueAsync(NodeSetValueArgs args, CancellationToken cancellationToken)
     {
         LastSetValue = args;
+        Changed?.Invoke();
+        if (SetValueCompletion is not null) return SetValueCompletion(cancellationToken);
         return Task.FromResult(SetValueResponder?.Invoke(args) ?? NextResult);
     }
 
     public Task<ZwaveJsResultEnvelope> RefreshInfoAsync(int nodeId, CancellationToken cancellationToken) =>
         RefreshResponder?.Invoke(nodeId, cancellationToken) ?? Task.FromResult(NextResult);
 
-    public Task<NodeInfo?> GetCurrentNodeInfoAsync(int nodeId, CancellationToken cancellationToken) =>
-        CurrentNodeInfoResponder?.Invoke(nodeId, cancellationToken) ??
-        Task.FromResult(_currentNodes.TryGetValue(nodeId, out var node) ? node : null);
+    public async Task<bool> ReadNodeAsync(int nodeId, Action<NodeInfo> applyInMessageOrder, CancellationToken cancellationToken)
+    {
+        var node = CurrentNodeInfoResponder is null
+            ? _currentNodes.GetValueOrDefault(nodeId)
+            : await CurrentNodeInfoResponder(nodeId, cancellationToken);
+        if (node is null) return false;
+        applyInMessageOrder(node);
+        if (AfterNodeRead is not null) await AfterNodeRead();
+        return true;
+    }
 
     public Task<ZwaveJsResultEnvelope> BeginInclusionAsync(BeginInclusionArgs args, CancellationToken cancellationToken)
     {
@@ -98,6 +116,7 @@ internal sealed class FakeZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     {
         LastControlAction = "stop_inclusion";
         ControlActions.Add("stop_inclusion");
+        Changed?.Invoke();
         return StopInclusionResponder?.Invoke() ?? Task.FromResult(NextResult);
     }
 
@@ -110,4 +129,6 @@ internal sealed class FakeHealthSource : IZwaveJsHealthSource
     public bool IsCrashLooping { get; set; }
     public string? LastError { get; set; }
     public long RestartCount { get; set; }
+    public event Action? Changed;
+    public void RaiseChanged() => Changed?.Invoke();
 }

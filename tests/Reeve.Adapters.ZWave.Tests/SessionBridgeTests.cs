@@ -1,12 +1,15 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AwesomeAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Reeve.Adapters.Protocol;
 using Reeve.Adapters.Protocol.Session;
 using Reeve.Adapters.Protocol.Session.Client;
 using Reeve.Adapters.ZWave.Contracts;
+using Reeve.Adapters.ZWave.TestSupport;
 using Xunit;
 
 namespace Reeve.Adapters.ZWave.Tests;
@@ -27,6 +30,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
+        _ws.Changed = _gateway.Changed.Raise;
         var options = Options.Create(_adapterOptions);
         _bridge = new SessionBridge(
             NullLogger<SessionBridge>.Instance,
@@ -148,7 +152,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         await _ws.RaiseNodeAddedAsync(new NodeAddedEvent(5, new NodeInfo(5, "Zooz", "ZSE40", null, null, null, Values: null)));
 
         await _gateway.WaitUntilAsync(() => _gateway.Discovered().Any(), _cts.Token);
-        SessionDataKindOf(_gateway.DataFrames.Last()).Should().Be("discovered");
+        _gateway.DataFrames.Select(SessionDataKindOf).First().Should().Be("discovered");
     }
 
     [Fact]
@@ -213,7 +217,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
 
         snapshot.Devices.Should().HaveCount(2, because: "every discovered node is re-announced on reconnect");
         snapshot.Devices.Select(d => d.ExternalId).Should().BeEquivalentTo(new[] { $"{InstanceId}:1", $"{InstanceId}:2" });
-        snapshot.States.Should().ContainSingle(s => s.ExternalId == $"{InstanceId}:1",
+        snapshot.Values().Should().ContainSingle(s => s.ExternalId == $"{InstanceId}:1",
             because: "the latest telemetry per node is re-announced so a reconnect resyncs the host");
     }
 
@@ -227,7 +231,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
 
         snapshot.Devices.Should().NotContain(d => d.ExternalId == $"{InstanceId}:3", because: "a removed node is dropped from the snapshot sources");
-        snapshot.States.Should().NotContain(s => s.ExternalId == $"{InstanceId}:3", because: "its cached telemetry is dropped too");
+        snapshot.Values().Should().NotContain(s => s.ExternalId == $"{InstanceId}:3", because: "its cached telemetry is dropped too");
     }
 
     [Fact]
@@ -238,14 +242,14 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         await ReconnectAsync(() => _ws.RaiseNodeAddedAsync(SeedNode(1, SeedValue(0x25, "currentValue", false))));
 
         var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
-        ValueText(snapshot.States.Single(s => s.ExternalId == $"{InstanceId}:1")).Should().Be("false",
+        ValueText(snapshot.Values().Single(s => s.ExternalId == $"{InstanceId}:1")).Should().Be("false",
             because: "the reconnect seed carries the device's current value, which supersedes the pre-outage one");
         await _gateway.WaitUntilAsync(
             () => _gateway.States().Any(s => s.ExternalId == $"{InstanceId}:1" && ValueText(s) == "false"), _cts.Token);
 
         await _ws.RaiseValueUpdatedAsync(ValueUpdate(1, 0x25, "Switch Binary", "currentValue", null, true));
         snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
-        ValueText(snapshot.States.Single(s => s.ExternalId == $"{InstanceId}:1")).Should().Be("true",
+        ValueText(snapshot.Values().Single(s => s.ExternalId == $"{InstanceId}:1")).Should().Be("true",
             because: "a live update after the reseed is newer than the seed and must win");
     }
 
@@ -261,7 +265,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         });
 
         var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
-        ValueText(snapshot.States.Single(s => s.ExternalId == $"{InstanceId}:2")).Should().Be("true",
+        ValueText(snapshot.Values().Single(s => s.ExternalId == $"{InstanceId}:2")).Should().Be("true",
             because: "an update received after the link came back is newer than the dump and must not be rolled back");
     }
 
@@ -277,7 +281,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
             SeedNode(3, SeedValue(0x26, "currentValue", 70), SeedValue(0x25, "currentValue", null))));
 
         var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
-        var states = snapshot.States.Where(s => s.ExternalId == $"{InstanceId}:3").ToList();
+        var states = snapshot.Values().Where(s => s.ExternalId == $"{InstanceId}:3").ToList();
         states.Should().ContainSingle(because: "a value the controller no longer reports must not keep replaying");
         GetInt(states[0].Telemetry["commandClass"]).Should().Be(0x26);
         ValueText(states[0]).Should().Be("70");
@@ -296,7 +300,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         });
 
         var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
-        snapshot.States.Where(s => s.ExternalId == $"{InstanceId}:5").Select(s => GetInt(s.Telemetry["commandClass"]))
+        snapshot.Values().Where(s => s.ExternalId == $"{InstanceId}:5").Select(s => GetInt(s.Telemetry["commandClass"]))
             .Should().BeEquivalentTo(new[] { 0x25, 0x26 },
                 because: "values reported after the connect are newer than the dump, whether it omits or nulls them");
     }
@@ -325,7 +329,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         _gateway.States().Should().NotContain(s => GetInt(s.Telemetry["commandClass"]) == cc,
             because: "a lock's codes are physical-access secrets and must not reach device state on the host");
         var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
-        snapshot.States.Should().NotContain(s => GetInt(s.Telemetry["commandClass"]) == cc);
+        snapshot.Values().Should().NotContain(s => GetInt(s.Telemetry["commandClass"]) == cc);
     }
 
     [Fact]
@@ -334,7 +338,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         await _ws.RaiseNodeAddedAsync(SeedNode(4, SeedValue(CentralSceneCc, "scene", 1)));
 
         var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
-        snapshot.States.Should().NotContain(s => s.ExternalId == $"{InstanceId}:4",
+        snapshot.Values().Should().NotContain(s => s.ExternalId == $"{InstanceId}:4",
             because: "a momentary scene event has no steady value to re-announce");
     }
 
@@ -360,6 +364,28 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         _ws.LastSetValue.ValueId.Endpoint.Should().BeNull("an omitted zwave-js endpoint selects the root value");
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(5, false)]
+    [InlineData(254, true)]
+    [InlineData(255, true)]
+    public async Task HandleCommand_SetValue_FailsWhenZwaveJsReportsThatTheNodeDidNotTakeTheValue(int status, bool taken)
+    {
+        _ws.SetValueResponder = _ => new ZwaveJsResultEnvelope(
+            "m", true, new JsonObject { ["result"] = new JsonObject { ["status"] = status, ["message"] = "detail" } }, null, null);
+        var correlationId = Guid.NewGuid();
+        var payload = JsonSerializer.Serialize(new ZwaveCommandEnvelope(InstanceId, correlationId, 6, "Binary Switch", 0x25, null, "targetValue", null, true));
+
+        var response = await _bridge.HandleCommandAsync(new AdapterCommand(SessionBridge.SetValueCommandKind, correlationId, payload), _cts.Token);
+
+        response.Success.Should().Be(taken);
+        response.ErrorCode.Should().Be(taken ? null : ZwaveErrorCodes.SetValueFailed);
+    }
+
     [Fact]
     public async Task HandleCommand_SetValue_WhenWsDisconnected_FailsGracefully()
     {
@@ -378,6 +404,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
     [Fact]
     public async Task HandleCommand_Control_BeginInclusion_ForwardsToWsClient()
     {
+        _bridge.SetDiscoveryReadyForTest();
         _ws.NextResult = new ZwaveJsResultEnvelope("m", true, null, null, null);
         var correlationId = Guid.NewGuid();
         var payload = JsonSerializer.Serialize(new ZwaveControlCommand(InstanceId, correlationId, "begin_inclusion", null, "Insecure"));
@@ -400,7 +427,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         await _gateway.WaitUntilAsync(() => _gateway.States().Any(s => s.ExternalId == $"{InstanceId}:21"), _cts.Token);
         var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
 
-        snapshot.States.Should().NotContain(s => s.ExternalId == $"{InstanceId}:21",
+        snapshot.Values().Should().NotContain(s => s.ExternalId == $"{InstanceId}:21",
             "a value notification is an event, so a reconnect must not replay it");
     }
 
@@ -576,7 +603,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
             })!.Select(v => v.CommandClass);
         DescribedClasses(_gateway.Discovered().Last(d => d.ExternalId == $"{InstanceId}:41")).Should().Equal(0x25);
         DescribedClasses(snapshot.Devices.Single(d => d.ExternalId == $"{InstanceId}:41")).Should().Equal(0x25);
-        snapshot.States.Where(s => s.ExternalId == $"{InstanceId}:41").Select(s => GetInt(s.Telemetry["commandClass"]))
+        snapshot.Values().Where(s => s.ExternalId == $"{InstanceId}:41").Select(s => GetInt(s.Telemetry["commandClass"]))
             .Should().Equal(new[] { 0x25 }, because: "a value no plugin rule reads only makes the reconnect frame larger");
     }
 
@@ -726,15 +753,52 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         var correlationId = Guid.NewGuid();
         var payload = JsonSerializer.Serialize(new ZwaveControlCommand(InstanceId, correlationId, "refresh_info", 18, null));
 
-        var response = await _bridge.HandleCommandAsync(
-            new AdapterCommand(SessionBridge.ControlCommandKind, correlationId, payload), sessionDrop.Token);
+        await FluentActions.Awaiting(() => _bridge.HandleCommandAsync(
+                new AdapterCommand(SessionBridge.ControlCommandKind, correlationId, payload), sessionDrop.Token).AsTask())
+            .Should().ThrowAsync<OperationCanceledException>();
 
-        response.Success.Should().BeFalse();
         var snapshot = await _bridge.BuildSnapshotAsync(_cts.Token);
         snapshot.Devices.Single(d => d.ExternalId == $"{InstanceId}:18").Model.Should().Be("Interviewed",
             "zwave-js finished the interview, so the old description must not outlive the cancelled request");
         await _gateway.WaitUntilAsync(
             () => _gateway.Discovered().Any(d => d.ExternalId == $"{InstanceId}:18" && d.Model == "Interviewed"), _cts.Token);
+    }
+
+    [Fact]
+    public async Task A_node_event_right_after_a_refresh_is_not_replaced_by_the_refreshed_data()
+    {
+        _bridge.SetDiscoveryReadyForTest();
+        await _ws.RaiseNodeAddedAsync(NodeInfo(19, "Old", endpoint: 1));
+        _ws.RefreshResponder = async (nodeId, _) =>
+        {
+            await _ws.RaiseInterviewCompletedAsync(nodeId);
+            return Ok();
+        };
+        _ws.CurrentNodeInfoResponder = (nodeId, _) => Task.FromResult<NodeInfo?>(NodeInfo(nodeId, "Refreshed", endpoint: 2).Node);
+        _ws.AfterNodeRead = () => _ws.RaiseNodeAddedAsync(NodeInfo(19, "Newer", endpoint: 3));
+
+        (await RefreshCommandAsync(19)).Success.Should().BeTrue();
+
+        var snapshot = await _bridge.BuildSnapshotAsync(_cts.Token);
+        snapshot.Devices.Single(d => d.ExternalId == $"{InstanceId}:19").Model.Should().Be("Newer");
+    }
+
+    [Fact]
+    public async Task A_refreshed_node_brings_the_units_of_its_values()
+    {
+        _bridge.SetDiscoveryReadyForTest();
+        await _ws.RaiseNodeAddedAsync(SeedNode(24));
+        _ws.RefreshResponder = async (nodeId, _) =>
+        {
+            await _ws.RaiseInterviewCompletedAsync(nodeId);
+            return Ok();
+        };
+        _ws.CurrentNodeInfoResponder = (_, _) => Task.FromResult<NodeInfo?>(
+            SeedNode(24, new NodeValueInfo(0x31, "Multilevel Sensor", "Air temperature", null, 0, "Air temperature", "°F", false, 68)).Node);
+
+        var response = await RefreshCommandAsync(24);
+
+        JsonSerializer.Deserialize<ZwaveDiscoveryEnvelope>(response.PayloadJson!)!.Values!.Single().Unit.Should().Be("°F");
     }
 
     private Task<AdapterCommandResponse> RefreshCommandAsync(int nodeId)
@@ -779,7 +843,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         await _gateway.WaitUntilAsync(() => _gateway.States().Any(s => s.ExternalId == $"{InstanceId}:12"), _cts.Token);
 
         var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
-        snapshot.States.Should().NotContain(
+        snapshot.Values().Should().NotContain(
             s => s.ExternalId == $"{InstanceId}:12" && GetInt(s.Telemetry["commandClass"]) == CentralSceneCc,
             because: "a momentary scene event is transient — it must never be retained in the reconnect snapshot");
     }
@@ -795,7 +859,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         await _gateway.WaitUntilAsync(() => _gateway.States().Count(s => s.ExternalId == $"{InstanceId}:20") >= 2, _cts.Token);
 
         var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
-        var node20States = snapshot.States.Where(s => s.ExternalId == $"{InstanceId}:20").ToList();
+        var node20States = snapshot.Values().Where(s => s.ExternalId == $"{InstanceId}:20").ToList();
 
         node20States.Should().HaveCount(2, because: "two distinct command classes with the same property must NOT collide in the snapshot cache");
         node20States.Select(s => GetInt(s.Telemetry["commandClass"])).Should().BeEquivalentTo(new[] { 0x31, 0x32 });
@@ -806,8 +870,8 @@ public sealed class SessionBridgeTests : IAsyncLifetime
     {
         await _ws.RaiseNodeAddedAsync(new NodeAddedEvent(30, new NodeInfo(30, "Fibaro", "FGS-223", null, null, null, Values: null)));
         await _ws.RaiseValueUpdatedAsync(ValueUpdate(30, 0x25, "Switch Binary", "currentValue", null, true));
-        await _gateway.WaitUntilAsync(() => _gateway.Discovered().Any() && _gateway.States().Any(), _cts.Token);
-        var statesBefore = _gateway.States().Count;
+        await _gateway.WaitUntilAsync(() => _gateway.Statuses().Any() && _gateway.States().Any(), _cts.Token);
+        var statusesBefore = _gateway.Statuses().Count;
 
         await _ws.RaiseNodeRemovedAsync(30);
 
@@ -815,8 +879,8 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         snapshot.Devices.Should().NotContain(d => d.ExternalId == $"{InstanceId}:30", because: "a removed node is dropped from the snapshot sources");
         snapshot.States.Should().NotContain(s => s.ExternalId == $"{InstanceId}:30", because: "its cached telemetry is dropped too");
 
-        await _gateway.WaitUntilAsync(() => _gateway.States().Count > statesBefore, _cts.Token);
-        _gateway.States().Skip(statesBefore).Should().ContainSingle()
+        await _gateway.WaitUntilAsync(() => _gateway.Statuses().Any(s => s.Telemetry.ContainsKey(ZWaveStateTelemetryKeys.NodeRemoved)), _cts.Token);
+        _gateway.Statuses().Skip(statusesBefore).Should().ContainSingle()
             .Which.Should().Match<DeviceStateMessage>(s => s.ExternalId == $"{InstanceId}:30"
                 && s.Telemetry.Count == 1 && s.Telemetry.ContainsKey(ZWaveStateTelemetryKeys.NodeRemoved),
                 because: "the plugin marks the excluded node's device unavailable from this frame");
@@ -830,7 +894,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
 
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
         var loop = _bridge.RunAdapterLoopAsync(loopCts.Token);
-        await _gateway.WaitUntilAsync(() => _ws.ConnectCalls >= 2 && _gateway.Healths().Any(), TimeSpan.FromSeconds(10), _cts.Token);
+        await _gateway.WaitUntilAsync(() => _ws.ConnectCalls >= 2 && _gateway.Healths().Any(), _cts.Token);
         loopCts.Cancel();
         await loop;
 
@@ -857,20 +921,25 @@ public sealed class SessionBridgeTests : IAsyncLifetime
     [Fact]
     public async Task A_persistent_seed_failure_keeps_backing_off_even_when_teardown_reports_a_drop()
     {
-        _ws.IsConnected = false;
-        _ws.RaiseDisconnectedOnDisconnect = true;
-        _ws.OnStartListening = () => throw new InvalidOperationException("node dump could not be parsed");
-        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        var time = new FakeTimeProvider();
+        var ws = new FakeZwaveJsWebSocketClient
+        {
+            IsConnected = false,
+            RaiseDisconnectedOnDisconnect = true,
+            OnStartListening = () => throw new InvalidOperationException("node dump could not be parsed"),
+            Changed = _gateway.Changed.Raise,
+        };
+        var bridge = new SessionBridge(NullLogger<SessionBridge>.Instance, Options.Create(_adapterOptions), ws, supervisor: null!,
+            new ZWaveMetrics(), healthSource: _health, timeProvider: time);
 
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
-        var loop = Task.Run(() => _bridge.RunAdapterLoopAsync(loopCts.Token));
-        await _gateway.WaitUntilAsync(() => _ws.ConnectCalls >= 3, TimeSpan.FromSeconds(10), _cts.Token);
-        elapsed.Stop();
+        var loop = bridge.RunAdapterLoopAsync(loopCts.Token);
+        time.Advance(TimeSpan.FromMilliseconds(99));
+        ws.ConnectCalls.Should().Be(1, "a drop raised by the adapter's own teardown must not cut the 100 ms backoff short");
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        await _gateway.WaitUntilAsync(() => ws.ConnectCalls == 2 && ws.DisconnectCalls == 2, _cts.Token);
         loopCts.Cancel();
         await loop;
-
-        elapsed.Elapsed.Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(250),
-            "the second and third attempts wait the 100 ms and 200 ms backoff, and a drop raised by the adapter's own teardown must not cut it short");
     }
 
     [Fact]
@@ -883,7 +952,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
 
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
         var loop = Task.Run(() => _bridge.RunAdapterLoopAsync(loopCts.Token));
-        await _gateway.WaitUntilAsync(() => _ws.ConnectCalls >= 3, TimeSpan.FromSeconds(10), _cts.Token);
+        await _gateway.WaitUntilAsync(() => _ws.ConnectCalls >= 3, _cts.Token);
         loopCts.Cancel();
         await loop;
         await _ws.RaiseValueUpdatedAsync(ValueUpdate(8, 0x25, "Switch Binary", "currentValue", null, true));
@@ -903,6 +972,206 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         await _gateway.WaitUntilAsync(() => _gateway.Healths().Any(), _cts.Token);
         _gateway.Healths().Last().Status.Should().NotBe(AdapterStatus.Online);
     }
+
+    [Fact]
+    public async Task A_node_zwave_js_marks_dead_is_reported_unreachable_until_it_is_alive_again()
+    {
+        await _ws.RaiseNodeAddedAsync(SeedNode(50));
+
+        await _ws.RaiseNodeReachabilityChangedAsync(50, reachable: false);
+        (await ReachableInSnapshotAsync(50)).Should().BeFalse();
+        await _ws.RaiseNodeReachabilityChangedAsync(50, reachable: true);
+        (await ReachableInSnapshotAsync(50)).Should().BeTrue();
+
+        await _gateway.WaitUntilAsync(() => _gateway.Statuses().Count(s => s.ExternalId == $"{InstanceId}:50") >= 3, _cts.Token);
+        _gateway.Statuses().Where(s => s.ExternalId == $"{InstanceId}:50").Select(Reachable).Should().Equal(true, false, true);
+    }
+
+    [Fact]
+    public async Task A_node_that_is_already_dead_when_the_adapter_connects_is_unreachable()
+    {
+        var node = SeedNode(51);
+
+        await _ws.RaiseNodeAddedAsync(node with { Node = node.Node with { IsDead = true } });
+
+        (await ReachableInSnapshotAsync(51)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_dead_node_without_values_after_a_restart_is_only_reported_unreachable()
+    {
+        var node = SeedNode(60);
+
+        await _ws.RaiseNodeAddedAsync(node with { Node = node.Node with { AwaitsContact = true } });
+        (await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token)).States.Should().BeEmpty("zwave-js has not decided yet whether the node answers");
+        await _ws.RaiseNodeReachabilityChangedAsync(60, reachable: false);
+
+        await _gateway.WaitUntilAsync(() => _gateway.Statuses().Any(), _cts.Token);
+        Reachable(_gateway.Statuses().Single()).Should().BeFalse();
+        _gateway.Discovered().Should().BeEmpty("a description without values would take the device its type");
+        (await ReachableInSnapshotAsync(60)).Should().BeFalse();
+        (await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token)).Devices.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_known_node_keeps_its_description_until_zwave_js_reaches_it_again()
+    {
+        await _ws.RaiseNodeAddedAsync(NodeInfo(61, "Known", endpoint: 1));
+        var node = SeedNode(61);
+
+        await _ws.RaiseNodeAddedAsync(node with { Node = node.Node with { AwaitsContact = true, IsDead = true } });
+
+        var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
+        snapshot.Devices.Single().Model.Should().Be("Known");
+        (await ReachableInSnapshotAsync(61)).Should().BeFalse();
+        await _ws.RaiseNodeAddedAsync(NodeInfo(61, "Answered", endpoint: 1));
+        (await ReachableInSnapshotAsync(61)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_lost_controller_is_reported_with_its_cause_and_makes_every_node_unreachable()
+    {
+        await _ws.RaiseNodeAddedAsync(SeedNode(52));
+        var awaitingContact = SeedNode(53);
+        await _ws.RaiseNodeAddedAsync(awaitingContact with { Node = awaitingContact.Node with { AwaitsContact = true } });
+        _bridge.SetDiscoveryReadyForTest();
+        _bridge.PublishHealthIfChanged();
+
+        _health.IsHealthy = false;
+        _health.LastError = "Failed to open the serial port (ZW0100)";
+        _bridge.PublishHealthIfChanged();
+
+        await _gateway.WaitUntilAsync(() => ControllerReports().Count >= 2, _cts.Token);
+        ControllerReports().Select(report => GetBool(report.Telemetry[ZWaveStateTelemetryKeys.ControllerReady])).Should().Equal(true, false);
+        ControllerReports()[^1].Telemetry[ZWaveStateTelemetryKeys.ControllerError].ToString().Should().Be("Failed to open the serial port (ZW0100)");
+        (await ReachableInSnapshotAsync(52)).Should().BeFalse();
+        (await ReachableInSnapshotAsync(53)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_starting_adapter_does_not_report_its_controller_as_lost()
+    {
+        _health.IsHealthy = false;
+
+        _bridge.PublishHealthIfChanged();
+
+        await _gateway.WaitUntilAsync(() => _gateway.Healths().Any(), _cts.Token);
+        ControllerReports().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_value_carries_the_unit_zwave_js_reported_last()
+    {
+        await _ws.RaiseNodeAddedAsync(SeedNode(53, new NodeValueInfo(0x31, "Multilevel Sensor", "Air temperature", null, 0, "Air temperature", "°C", false, 20)));
+
+        await _ws.RaiseNodeValueUnitReportedAsync(new NodeValueUnitEvent(53, 0x31, "Air temperature", null, 0, "°F"));
+        await _ws.RaiseValueUpdatedAsync(new NodeValueUpdatedEvent(53, new NodeValueDescriptor(0x31, "Multilevel Sensor", "Air temperature", null, 0, 68, 20)));
+
+        await _gateway.WaitUntilAsync(() => _gateway.States().Count(s => s.ExternalId == $"{InstanceId}:53") >= 2, _cts.Token);
+        _gateway.States().Select(s => s.Telemetry["unit"].ToString()).Should().Equal("°C", "°F");
+        _gateway.Discovered().Should().HaveCount(2, "the plugin converts a setpoint command by the unit in the discovery frame");
+    }
+
+    [Fact]
+    public async Task A_command_zwave_js_never_answered_is_reported_as_timed_out()
+    {
+        _ws.SetValueCompletion = _ => throw new ZwaveJsProtocolException("no answer", ZwaveErrorCodes.CommandTimedOut);
+
+        var response = await _gateway.SendCommandAsync(SetValue(54), _cts.Token);
+
+        response.ErrorCode.Should().Be(ZwaveErrorCodes.CommandTimedOut);
+        response.ErrorMessage.Should().Contain("Node 54 did not answer");
+    }
+
+    [Fact]
+    public async Task A_command_in_flight_ends_when_the_session_stops()
+    {
+        _ws.SetValueCompletion = async cancellationToken =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        };
+        using var stopping = new CancellationTokenSource();
+        var command = _bridge.HandleCommandAsync(SetValue(55), stopping.Token).AsTask();
+
+        await stopping.CancelAsync();
+
+        await FluentActions.Awaiting(() => command).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task A_command_without_a_controller_is_refused_with_the_cause()
+    {
+        _ws.IsConnected = false;
+        _health.LastError = "Failed to open the serial port (ZW0100)";
+
+        var response = await _gateway.SendCommandAsync(SetValue(56), _cts.Token);
+
+        response.ErrorCode.Should().Be(ZwaveErrorCodes.ZwaveJsServerNotReady);
+        response.ErrorMessage.Should().Contain("Failed to open the serial port (ZW0100)");
+    }
+
+    [Fact]
+    public async Task A_connection_lost_during_a_command_says_the_command_may_have_been_carried_out()
+    {
+        _ws.SetValueCompletion = _ => throw new ZwaveJsProtocolException("WebSocket disconnected: remote_closed", "websocket_disconnected");
+
+        var response = await _gateway.SendCommandAsync(SetValue(57), _cts.Token);
+
+        response.ErrorMessage.Should().Contain("may still have been carried out");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task A_failure_without_a_message_names_its_code(string? message)
+    {
+        _ws.NextResult = new ZwaveJsResultEnvelope("m", false, null, "node_not_found", message);
+
+        var response = await _gateway.SendCommandAsync(SetValue(58), _cts.Token);
+
+        response.ErrorMessage.Should().Contain("node_not_found");
+    }
+
+    [Fact]
+    public async Task A_new_cause_from_the_supervisor_is_reported_at_once()
+    {
+        var bridge = new SessionBridge(NullLogger<SessionBridge>.Instance, Options.Create(_adapterOptions),
+            new FakeZwaveJsWebSocketClient { IsConnected = false }, supervisor: null!, new ZWaveMetrics(), healthSource: _health, timeProvider: new FakeTimeProvider());
+        bridge.AttachClientForTest(_client);
+        _health.IsHealthy = false;
+        using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        var loop = bridge.RunAdapterLoopAsync(loopCts.Token);
+
+        _health.LastError = "Failed to open the serial port (ZW0100)";
+        _health.RaiseChanged();
+
+        await _gateway.WaitUntilAsync(() => ControllerReports().Count > 0, _cts.Token);
+        ControllerReports()[0].Telemetry[ZWaveStateTelemetryKeys.ControllerError].ToString().Should().Contain("ZW0100");
+        await loopCts.CancelAsync();
+        await loop;
+    }
+
+    private static AdapterCommand SetValue(int nodeId)
+    {
+        var correlationId = Guid.NewGuid();
+        return new AdapterCommand(SessionBridge.SetValueCommandKind, correlationId, JsonSerializer.Serialize(new ZwaveCommandEnvelope(
+            InstanceId, correlationId, nodeId, "Binary Switch", 0x25, null, "targetValue", null, true)));
+    }
+
+    private IReadOnlyList<DeviceStateMessage> ControllerReports() =>
+        [.. _gateway.Statuses().Where(s => s.ExternalId == ZWaveStateExternalIds.ControllerOf(InstanceId))];
+
+    private async Task<bool> ReachableInSnapshotAsync(int nodeId)
+    {
+        var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
+        return Reachable(snapshot.States.Last(s => s.ExternalId == $"{InstanceId}:{nodeId}"));
+    }
+
+    private static bool Reachable(DeviceStateMessage state) => GetBool(state.Telemetry[ZWaveStateTelemetryKeys.NodeReachable]);
+
+    private static bool GetBool(object value) => value is JsonElement element ? element.GetBoolean() : (bool)value;
 
     private async Task ReconnectAsync(Func<Task> duringListen)
     {

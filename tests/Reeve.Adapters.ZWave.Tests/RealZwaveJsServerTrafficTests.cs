@@ -27,7 +27,7 @@ public sealed class RealZwaveJsServerTrafficTests
 
         await client.SeedFromStartListeningAsync(new ZwaveJsResultEnvelope("2", true, message["result"], null, null));
 
-        seeded.Select(n => n.NodeId).Should().Equal(1, 5);
+        seeded.Select(n => n.NodeId).Should().Equal([5], "node 1 is the controller itself");
         var sensor = seeded.Single(n => n.NodeId == 5);
         sensor.Manufacturer.Should().Be("AEON Labs");
         sensor.Label.Should().Be("ZW100");

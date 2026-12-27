@@ -323,38 +323,6 @@ public class ZWaveStateParserTests
     }
 
     [Fact]
-    public void A_sensor_reporting_fahrenheit_is_parsed_to_celsius()
-    {
-        var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice("default:11", "Sensor",
-        [
-            new Reeve.Adapters.ZWave.Contracts.ZwaveNodeValueDescriptor(
-                "Multilevel Sensor", 0x31, null, "Air temperature", null, "Air temperature", "°F", false, 68.0),
-        ]);
-
-        var result = ZWaveStateParser.Parse(
-            discovered, Guid.NewGuid(), "default:11", "Sensor", """{"temperature":68}""", online: true, lastUpdateUtc: null);
-
-        result.Should().BeOfType<CanonicalNs.SensorDevice>()
-            .Which.Temperature.Should().BeApproximately(20.0, 1e-9, "the canonical temperature is always Celsius");
-    }
-
-    [Fact]
-    public void A_thermostat_reporting_fahrenheit_is_parsed_to_celsius()
-    {
-        var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice("default:12", "Thermostat",
-        [
-            new Reeve.Adapters.ZWave.Contracts.ZwaveNodeValueDescriptor(
-                "Thermostat Setpoint", 0x43, null, "setpoint", "1", "Setpoint (Heating)", "°F", true, 69.8, PropertyKeyName: "Heating"),
-        ]);
-
-        var result = ZWaveStateParser.Parse(
-            discovered, Guid.NewGuid(), "default:12", "Thermostat", """{"setpoint:1":69.8}""", online: true, lastUpdateUtc: null);
-
-        result.Should().BeOfType<CanonicalNs.ClimateDevice>()
-            .Which.TargetTemperature.Should().BeApproximately(21.0, 1e-9, "the canonical setpoint is always Celsius");
-    }
-
-    [Fact]
     public async Task A_thermostat_shows_the_current_temperature_its_sensor_reports()
     {
         var hostServices = new FakePluginHostServices();

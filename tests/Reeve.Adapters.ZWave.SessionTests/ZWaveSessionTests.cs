@@ -7,6 +7,7 @@ using Reeve.Adapters.Protocol;
 using Reeve.Adapters.Protocol.Session;
 using Reeve.Adapters.ZWave.Contracts;
 using Reeve.Adapters.Protocol.MockGateway;
+using Reeve.Adapters.ZWave.TestSupport;
 using Xunit;
 
 namespace Reeve.Adapters.ZWave.SessionTests;
@@ -169,14 +170,20 @@ public sealed class SessionScenario : IAsyncLifetime
 
     private static readonly TimeSpan PublishInterval = TimeSpan.FromMilliseconds(200);
 
-    private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(20);
-
     private readonly StubZwaveJsWebSocket _ws = new();
     private readonly StubHealthSource _health = new() { IsHealthy = true };
-    private readonly MockWorkloadGateway _gateway = new();
+    private readonly ChangeSignal _changed = new();
+    private readonly MockWorkloadGateway _gateway;
 
     private SessionBridge _bridge = null!;
     private ZwaveJsServerSupervisor _supervisor = null!;
+
+    public SessionScenario()
+    {
+        var frames = new GatewayFrameSignal(_changed.Raise);
+        _gateway = new MockWorkloadGateway(clock: frames.Timestamp);
+        frames.Observe(_gateway.Recorder);
+    }
 
     public Guid InstanceId { get; } = Guid.NewGuid();
 
@@ -307,14 +314,7 @@ public sealed class SessionScenario : IAsyncLifetime
         Recorder.FramesForSession(sessionOrdinal)
                 .Any(f => f.Type == SessionFrameType.Data && f.Envelope.DataKind == dataKind);
 
-    private static async Task WaitAsync(Func<bool> condition)
-    {
-        var deadline = DateTimeOffset.UtcNow + StepTimeout;
-        while (!condition() && DateTimeOffset.UtcNow < deadline)
-        {
-            await Task.Delay(10);
-        }
-    }
+    private Task WaitAsync(Func<bool> condition) => _changed.UntilAsync(condition, "the next step of the session scenario");
 
     private static NodeInfo BuildNode(int nodeId) => new(
         NodeId: nodeId,
@@ -354,6 +354,9 @@ public sealed class SessionScenario : IAsyncLifetime
         public bool IsCrashLooping { get; set; }
         public string? LastError { get; set; }
         public long RestartCount { get; set; }
+#pragma warning disable CS0067
+        public event Action? Changed;
+#pragma warning restore CS0067
     }
 
     private sealed class InertProcessFactory : IZwaveJsServerProcessFactory
@@ -368,6 +371,7 @@ public sealed class SessionScenario : IAsyncLifetime
 
         public int? Id => 1;
         public bool IsRunning => !_exited.Task.IsCompleted;
+        public string? FailureCause { get; init; }
         public Task<int> ExitedTask => _exited.Task;
         public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StopAsync(CancellationToken cancellationToken)
@@ -399,6 +403,8 @@ public sealed class SessionScenario : IAsyncLifetime
         public event Func<int, bool, Task>? NodeInterviewFailed;
         public event Func<string, Task>? Disconnected;
         public event Func<ZwaveJsInclusionEvent, Task>? InclusionProgress;
+        public event Func<int, bool, Task>? NodeReachabilityChanged;
+        public event Func<NodeValueUnitEvent, Task>? NodeValueUnitReported;
 #pragma warning restore CS0067
         public event Func<NodeValueUpdatedEvent, Task>? NodeValueUpdated;
         public event Func<NodeAddedEvent, Task>? NodeAdded;
@@ -418,8 +424,8 @@ public sealed class SessionScenario : IAsyncLifetime
             Task.FromResult(Ok());
         public Task<ZwaveJsResultEnvelope> RefreshInfoAsync(int nodeId, CancellationToken cancellationToken) =>
             Task.FromResult(Ok());
-        public Task<NodeInfo?> GetCurrentNodeInfoAsync(int nodeId, CancellationToken cancellationToken) =>
-            Task.FromResult<NodeInfo?>(null);
+        public Task<bool> ReadNodeAsync(int nodeId, Action<NodeInfo> applyInMessageOrder, CancellationToken cancellationToken) =>
+            Task.FromResult(false);
         public Task<ZwaveJsResultEnvelope> BeginInclusionAsync(BeginInclusionArgs args, CancellationToken cancellationToken) =>
             Task.FromResult(Ok());
         public Task<ZwaveJsResultEnvelope> StopInclusionAsync(CancellationToken cancellationToken) => Task.FromResult(Ok());

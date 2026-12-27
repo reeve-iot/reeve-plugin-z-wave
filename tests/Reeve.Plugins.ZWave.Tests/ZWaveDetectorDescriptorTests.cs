@@ -9,11 +9,11 @@ namespace Reeve.Plugins.ZWave.Tests;
 
 public sealed class ZWaveDetectorDescriptorTests
 {
-    private static ZwaveNodeValueDescriptor Notification(string notificationTypeLabel, string? property = null) =>
-        new("Notification", 0x71, Endpoint: null,
-            Property: property ?? notificationTypeLabel,
-            PropertyKey: notificationTypeLabel,
-            Label: notificationTypeLabel,
+    private static ZwaveNodeValueDescriptor Notification(string type, string variable = "Sensor status") =>
+        new("Notification", 0x71, Endpoint: 0,
+            Property: type,
+            PropertyKey: variable,
+            Label: variable,
             Unit: null,
             Writable: false,
             CurrentValue: null);
@@ -22,7 +22,7 @@ public sealed class ZWaveDetectorDescriptorTests
     public void SmokeAlarm_RoutesToSmokeCoDetectorDevice_NotSensorDevice()
     {
         var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:42", "Smoke Detector", [Notification("smoke alarm")]);
+            "inst:42", "Smoke Detector", [Notification("Smoke Alarm")]);
 
         discovered.Should().BeOfType<DiscoveredSmokeCoDetectorDevice>(
             "a Notification node with 'smoke alarm' type MUST route to DiscoveredSmokeCoDetectorDevice (NOT DiscoveredSensorDevice) — " +
@@ -33,7 +33,7 @@ public sealed class ZWaveDetectorDescriptorTests
     public void SmokeAlarm_CoreSmokeToggle_IsPresent_WithCorrectStateKey()
     {
         var discovered = (DiscoveredSmokeCoDetectorDevice)ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:42", "Smoke Detector", [Notification("smoke alarm")]);
+            "inst:42", "Smoke Detector", [Notification("Smoke Alarm")]);
 
         discovered.Smoke.Should().NotBeNull("the core Smoke toggle must be declared on DiscoveredSmokeCoDetectorDevice");
         discovered.Smoke!.StateKey.Should().Be("smoke",
@@ -46,7 +46,7 @@ public sealed class ZWaveDetectorDescriptorTests
     public void SmokeAlarm_SensitivityIsNull_NotReachableFromNotificationCC()
     {
         var discovered = (DiscoveredSmokeCoDetectorDevice)ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:42", "Smoke Detector", [Notification("smoke alarm")]);
+            "inst:42", "Smoke Detector", [Notification("Smoke Alarm")]);
 
         discovered.Sensitivity.Should().BeNull(
             "Sensitivity is NOT reachable from Notification CC (Configuration CC 0x70 not exposed) — " +
@@ -57,7 +57,7 @@ public sealed class ZWaveDetectorDescriptorTests
     public void SmokeAlarm_EnrichmentSlots_AreDeclared()
     {
         var discovered = (DiscoveredSmokeCoDetectorDevice)ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:42", "Smoke Detector", [Notification("smoke alarm")]);
+            "inst:42", "Smoke Detector", [Notification("Smoke Alarm")]);
 
         discovered.EndOfLife.Should().NotBeNull("EndOfLife enrichment slot must be declared");
         discovered.EndOfLife!.StateKey.Should().Be("smoke_end_of_life");
@@ -83,7 +83,7 @@ public sealed class ZWaveDetectorDescriptorTests
     public void CoAlarm_RoutesToSmokeCoDetectorDevice_NotSensorDevice()
     {
         var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:43", "CO Detector", [Notification("Carbon Monoxide Alarm")]);
+            "inst:43", "CO Detector", [Notification("CO Alarm")]);
 
         discovered.Should().BeOfType<DiscoveredSmokeCoDetectorDevice>(
             "a Notification node with 'Carbon Monoxide Alarm' type MUST route to DiscoveredSmokeCoDetectorDevice");
@@ -93,7 +93,7 @@ public sealed class ZWaveDetectorDescriptorTests
     public void CoAlarm_CoreCarbonMonoxideToggle_IsPresent_WithCorrectStateKey()
     {
         var discovered = (DiscoveredSmokeCoDetectorDevice)ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:43", "CO Detector", [Notification("Carbon Monoxide Alarm")]);
+            "inst:43", "CO Detector", [Notification("CO Alarm")]);
 
         discovered.CarbonMonoxide.Should().NotBeNull("the core CarbonMonoxide toggle must be declared");
         discovered.CarbonMonoxide!.StateKey.Should().Be("carbon_monoxide",
@@ -106,7 +106,7 @@ public sealed class ZWaveDetectorDescriptorTests
     public void CoAlarm_SensitivityIsNull()
     {
         var discovered = (DiscoveredSmokeCoDetectorDevice)ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:43", "CO Detector", [Notification("Carbon Monoxide Alarm")]);
+            "inst:43", "CO Detector", [Notification("CO Alarm")]);
 
         discovered.Sensitivity.Should().BeNull(
             "Sensitivity is NOT reachable from Notification CC — always null for Z-Wave CO detector");
@@ -116,7 +116,7 @@ public sealed class ZWaveDetectorDescriptorTests
     public void CoAlarm_EnrichmentSlots_AreDeclared()
     {
         var discovered = (DiscoveredSmokeCoDetectorDevice)ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:43", "CO Detector", [Notification("Carbon Monoxide Alarm")]);
+            "inst:43", "CO Detector", [Notification("CO Alarm")]);
 
         discovered.EndOfLife.Should().NotBeNull("EndOfLife enrichment slot must be declared for CO detector");
         discovered.EndOfLife!.StateKey.Should().Be("co_end_of_life");
@@ -138,29 +138,34 @@ public sealed class ZWaveDetectorDescriptorTests
     }
 
     [Theory]
-    [InlineData("smoke alarm")]
-    [InlineData("Smoke Alarm")]
-    [InlineData("smoke")]
-    public void SmokeLabels_RouteToSmokeCoDetectorDevice(string notificationLabel)
+    [InlineData("Smoke Alarm", "Sensor status")]
+    [InlineData("Smoke Alarm", "Maintenance status")]
+    [InlineData("CO Alarm", "Sensor status")]
+    [InlineData("CO Alarm", "Test status")]
+    public void Any_smoke_or_carbon_monoxide_value_makes_the_node_a_detector(string type, string variable)
     {
-        var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:42", "Test Node", [Notification(notificationLabel)]);
-
-        discovered.Should().BeOfType<DiscoveredSmokeCoDetectorDevice>(
-            $"notification type '{notificationLabel}' must route to DiscoveredSmokeCoDetectorDevice");
+        ZWaveCommandClassMapper.ClassifyDiscoveredDevice("inst:42", "Test Node", [Notification(type, variable)])
+            .Should().BeOfType<DiscoveredSmokeCoDetectorDevice>();
     }
 
     [Theory]
-    [InlineData("Carbon Monoxide Alarm")]
-    [InlineData("carbon monoxide")]
-    [InlineData("CO alarm")]
-    public void CoLabels_RouteToCoDetectorDevice(string notificationLabel)
+    [InlineData("Smoke", true, false)]
+    [InlineData("CO", false, true)]
+    public void A_binary_sensor_for_smoke_or_carbon_monoxide_makes_the_node_a_detector(string sensorType, bool smoke, bool carbonMonoxide)
     {
-        var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:43", "Test Node", [Notification(notificationLabel)]);
+        var detector = ZWaveCommandClassMapper.ClassifyDiscoveredDevice("inst:42", "Test Node",
+            [new ZwaveNodeValueDescriptor("Binary Sensor", 0x30, 0, sensorType, null, null, null, false, null)])
+            .Should().BeOfType<DiscoveredSmokeCoDetectorDevice>().Subject;
 
-        discovered.Should().BeOfType<DiscoveredSmokeCoDetectorDevice>(
-            $"notification type '{notificationLabel}' must route to DiscoveredSmokeCoDetectorDevice");
+        (detector.Smoke is not null).Should().Be(smoke);
+        (detector.CarbonMonoxide is not null).Should().Be(carbonMonoxide);
+    }
+
+    [Fact]
+    public void A_carbon_dioxide_alarm_is_not_a_carbon_monoxide_detector()
+    {
+        ZWaveCommandClassMapper.ClassifyDiscoveredDevice("inst:42", "Test Node", [Notification("CO2 Alarm")])
+            .Should().BeOfType<DiscoveredSensorDevice>();
     }
 
     [Fact]
@@ -180,46 +185,13 @@ public sealed class ZWaveDetectorDescriptorTests
             "'carbon dioxide' must NOT trigger the CO alarm discriminator (IsCarbonMonoxide guards against this)");
     }
 
-    [Theory]
-    [InlineData("water alarm",          "LeakDetected",     "leak")]
-    [InlineData("occupancy detected",   "OccupancyDetected","occupancy")]
-    [InlineData("motion detection",     "MotionDetected",   "motion")]
-    public void NonDetectorNotifications_StillRouteToSensorDevice_NotDetectorDevice(
-        string notificationLabel, string slotName, string expectedStateKey)
-    {
-        var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:50", "Security Sensor", [Notification(notificationLabel)]);
-
-        discovered.Should().BeOfType<DiscoveredSensorDevice>(
-            $"notification type '{notificationLabel}' must NOT be intercepted by the detector routing arm — " +
-            $"it must land in DiscoveredSensorDevice");
-
-        var sensor = (DiscoveredSensorDevice)discovered;
-
-        switch (slotName)
-        {
-            case "LeakDetected":
-                sensor.LeakDetected.Should().NotBeNull("water alarm must fill LeakDetected");
-                sensor.LeakDetected!.StateKey.Should().Be(expectedStateKey);
-                break;
-            case "OccupancyDetected":
-                sensor.OccupancyDetected.Should().NotBeNull("occupancy must fill OccupancyDetected");
-                sensor.OccupancyDetected!.StateKey.Should().Be(expectedStateKey);
-                break;
-            case "MotionDetected":
-                sensor.MotionDetected.Should().NotBeNull("motion detection must fill MotionDetected");
-                sensor.MotionDetected!.StateKey.Should().Be(expectedStateKey);
-                break;
-        }
-    }
-
     [Fact]
     public void NodeWithBothSmokeAndCONotifications_RoutesToOneDeviceWithBothSlots()
     {
         var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
             "inst:99", "Combo Alarm", [
-                Notification("smoke alarm"),
-                Notification("Carbon Monoxide Alarm"),
+                Notification("Smoke Alarm"),
+                Notification("CO Alarm"),
             ]);
 
         discovered.Should().BeOfType<DiscoveredSmokeCoDetectorDevice>(
@@ -242,8 +214,8 @@ public sealed class ZWaveDetectorDescriptorTests
     {
         var discovered = (DiscoveredSmokeCoDetectorDevice)ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
             "inst:99", "Combo Alarm", [
-                Notification("smoke alarm"),
-                Notification("Carbon Monoxide Alarm"),
+                Notification("Smoke Alarm"),
+                Notification("CO Alarm"),
             ]);
 
         discovered.EndOfLife.Should().NotBeNull("enrichment slots are always declared");
@@ -255,7 +227,7 @@ public sealed class ZWaveDetectorDescriptorTests
     public void WaterAlarm_DoesNotRouteToSmokeOrCoDetector()
     {
         var discovered = ZWaveCommandClassMapper.ClassifyDiscoveredDevice(
-            "inst:51", "Water Sensor", [Notification("water alarm")]);
+            "inst:51", "Water Sensor", [Notification("Water Alarm")]);
 
         discovered.Should().NotBeOfType<DiscoveredSmokeCoDetectorDevice>(
             "'water alarm' must NOT route to the unified Smoke/CO detector");

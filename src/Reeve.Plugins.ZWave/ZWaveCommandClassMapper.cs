@@ -41,27 +41,6 @@ public static class ZWaveCommandClassMapper
         public const string Illuminance = "Illuminance";
     }
 
-    public static class NotificationTypes
-    {
-        public const string DoorWindow = "door/window";
-        public const string SmokeAlarm = "smoke alarm";
-        public const string WaterAlarm = "water alarm";
-        public const string MotionDetection = "motion detection";
-        public const string Motion = "motion";
-        public const string CarbonMonoxideAlarm = "carbon monoxide";
-    }
-
-    internal static bool IsSmoke(string zwaveType) =>
-        zwaveType.Contains("smoke", StringComparison.OrdinalIgnoreCase);
-
-    internal static bool IsCarbonMonoxide(string zwaveType) =>
-        zwaveType.Contains("carbon monoxide", StringComparison.OrdinalIgnoreCase) ||
-        (zwaveType.Contains("co alarm", StringComparison.OrdinalIgnoreCase) &&
-         !zwaveType.Contains("carbon dioxide", StringComparison.OrdinalIgnoreCase));
-
-    internal static bool IsGas(string zwaveType) =>
-        zwaveType.Contains("gas", StringComparison.OrdinalIgnoreCase);
-
     public static string? CanonicalSensorKeyFor(string zwaveName)
     {
         if (string.Equals(zwaveName, SensorMultilevelTypes.AirTemperature, StringComparison.OrdinalIgnoreCase) ||
@@ -104,40 +83,13 @@ public static class ZWaveCommandClassMapper
         return null;
     }
 
-    public static string? CanonicalNotificationKeyFor(string zwaveType)
-    {
-        if (string.Equals(zwaveType, NotificationTypes.DoorWindow, StringComparison.OrdinalIgnoreCase) ||
-            zwaveType.Contains("access control", StringComparison.OrdinalIgnoreCase))
-            return "contact";
-        if (string.Equals(zwaveType, NotificationTypes.MotionDetection, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(zwaveType, NotificationTypes.Motion, StringComparison.OrdinalIgnoreCase))
-            return "motion";
-        if (string.Equals(zwaveType, NotificationTypes.WaterAlarm, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(zwaveType, "water", StringComparison.OrdinalIgnoreCase))
-            return "leak";
-
-        if (zwaveType.Contains("smoke", StringComparison.OrdinalIgnoreCase))
-            return null;
-        if (IsCarbonMonoxide(zwaveType))
-            return null;
-        if (IsGas(zwaveType))
-            return null;
-
-        if (zwaveType.Contains("occupancy", StringComparison.OrdinalIgnoreCase))
-            return "occupancy";
-        if (zwaveType.Contains("tamper", StringComparison.OrdinalIgnoreCase))
-            return "tamper";
-        if (zwaveType.Contains("vibration", StringComparison.OrdinalIgnoreCase) ||
-            zwaveType.Contains("glass breakage", StringComparison.OrdinalIgnoreCase))
-            return "vibration";
-
-        return null;
-    }
-
     public static string? CanonicalMeterKeyFor(string? zwaveScaleName)
     {
         if (string.IsNullOrWhiteSpace(zwaveScaleName))
             return null;
+
+        if (zwaveScaleName.EndsWith("_Produced", StringComparison.OrdinalIgnoreCase))
+            return CanonicalMeterKeyFor(zwaveScaleName[..^"_Produced".Length]) is { } consumed ? consumed + ProducedSuffix : null;
 
         if (zwaveScaleName.Contains("kWh", StringComparison.OrdinalIgnoreCase))
             return "energy";
@@ -168,8 +120,9 @@ public static class ZWaveCommandClassMapper
     private static bool EndsWithUnit(string scaleName, string unit) =>
         string.Equals(scaleName, unit, StringComparison.OrdinalIgnoreCase) ||
         scaleName.EndsWith("_" + unit, StringComparison.OrdinalIgnoreCase) ||
-        scaleName.EndsWith("_" + unit + "_Consumed", StringComparison.OrdinalIgnoreCase) ||
-        scaleName.EndsWith("_" + unit + "_Produced", StringComparison.OrdinalIgnoreCase);
+        scaleName.EndsWith("_" + unit + "_Consumed", StringComparison.OrdinalIgnoreCase);
+
+    private const string ProducedSuffix = "_produced";
 
     public sealed record MappedFeature(
         string FeatureKey,
@@ -179,13 +132,7 @@ public static class ZWaveCommandClassMapper
 
     public static MappedFeature? TryMap(ZwaveValueUpdateEnvelope envelope, TypedDiscoveredDevice? device = null)
     {
-        if (envelope.CommandClass == CommandClassIds.SwitchBinary &&
-            (!string.Equals(envelope.Property, "currentValue", StringComparison.Ordinal) || !IsBooleanValue(envelope.Value)))
-        {
-            return null;
-        }
-        if (envelope.CommandClass == CommandClassIds.SwitchMultilevel &&
-            !string.Equals(envelope.Property, "currentValue", StringComparison.Ordinal))
+        if (!CarriesState(envelope) || (envelope.CommandClass == CommandClassIds.SwitchBinary && !IsBooleanValue(envelope.Value)))
         {
             return null;
         }
@@ -212,19 +159,29 @@ public static class ZWaveCommandClassMapper
         {
             return mapped with { FeatureKey = $"state_ep{envelope.Endpoint.Value}" };
         }
+        if (mapped is not null && envelope.Endpoint is > 0 && EndpointKey(mapped.FeatureKey, envelope.Endpoint.Value) is var endpointKey &&
+            device?.UnmappedProperties?.Any(property => property.Key == endpointKey) == true)
+        {
+            return mapped with { FeatureKey = endpointKey };
+        }
         return mapped;
     }
 
+    internal static bool CarriesState(ZwaveValueUpdateEnvelope envelope) => envelope.CommandClass switch
+    {
+        CommandClassIds.SwitchBinary or CommandClassIds.SwitchMultilevel => envelope.Property == "currentValue",
+        CommandClassIds.ColorSwitch => envelope is { Property: "currentColor", PropertyKey: not null },
+        CommandClassIds.DoorLock => envelope.Property == "currentMode",
+        CommandClassIds.ThermostatMode => envelope.Property == "mode",
+        CommandClassIds.ThermostatSetpoint => envelope.Property == "setpoint",
+        CommandClassIds.Battery => envelope.Property is "level" or "isLow",
+        _ => true,
+    };
+
     private static string ChannelName(int endpoint, IEnumerable<ZwaveNodeValueDescriptor> values)
     {
-        var candidates = values.Select(v => v.EndpointLabel)
-            .Concat(values.Select(v => v.Label).Where(label => !IsGenericValueLabel(label)));
-        return candidates.FirstOrDefault(label => !string.IsNullOrWhiteSpace(label)) ?? $"Channel {endpoint}";
+        return values.Select(v => v.EndpointLabel).FirstOrDefault(label => !string.IsNullOrWhiteSpace(label)) ?? $"Channel {endpoint}";
     }
-
-    private static bool IsGenericValueLabel(string? label) =>
-        string.Equals(label?.Trim(), "Current value", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(label?.Trim(), "Target value", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsBooleanValue(object? value) => value switch
     {
@@ -302,8 +259,75 @@ public static class ZWaveCommandClassMapper
         }
     }
 
+    private static string EndpointKey(string featureKey, int endpoint) => $"{featureKey}_ep{endpoint}";
+
+    internal static bool IsEndpointReadingOf(string featureKey, string key) =>
+        key.StartsWith(featureKey + "_ep", StringComparison.Ordinal);
+
     public static TypedDiscoveredDevice ClassifyDiscoveredDevice(string sourceId, string friendlyName, IReadOnlyList<ZwaveNodeValueDescriptor> values)
     {
+        var mainEndpoints = values
+            .Where(value => TypedKeyFor(value) is not null)
+            .GroupBy(value => TypedKeyFor(value)!)
+            .ToDictionary(readings => readings.Key, readings => readings.Min(value => value.Endpoint ?? 0));
+        bool OnAnotherEndpoint(ZwaveNodeValueDescriptor value) =>
+            TypedKeyFor(value) is { } key && (value.Endpoint ?? 0) != mainEndpoints[key];
+
+        var device = ClassifyMainReadings(sourceId, friendlyName, values.Where(value => !OnAnotherEndpoint(value)).ToList());
+        if (device is DiscoveredSwitchDevice) return device;
+
+        DiscoveredUnmappedProperty[] extra = [.. ProducedReadings(values.Where(value => !OnAnotherEndpoint(value))), .. EndpointReadings(values.Where(OnAnotherEndpoint))];
+        return extra.Length == 0 ? device : device with { UnmappedProperties = [.. device.UnmappedProperties ?? [], .. extra] };
+    }
+
+    private static string? TypedKeyFor(ZwaveNodeValueDescriptor value) => value.CommandClass switch
+    {
+        CommandClassIds.SensorMultilevel => CanonicalSensorKeyFor(value.PropertyKey ?? value.Property),
+        CommandClassIds.Meter => CanonicalMeterKeyFor(MeterScaleName(value)),
+        CommandClassIds.Notification => ZWaveNotificationValues.KeyFor(value.Property, value.PropertyKey),
+        CommandClassIds.BinarySensor => BinarySensorKeyFor(value.Property),
+        CommandClassIds.SwitchMultilevel or CommandClassIds.ColorSwitch or CommandClassIds.ThermostatMode or CommandClassIds.ThermostatSetpoint
+            or CommandClassIds.DoorLock or CommandClassIds.Battery => MapDescriptor(value)?.FeatureKey,
+        _ => null,
+    };
+
+    private static MappedFeature? MapDescriptor(ZwaveNodeValueDescriptor value) => TryMap(new ZwaveValueUpdateEnvelope(
+        string.Empty, 0, value.CommandClassName, value.CommandClass, value.Endpoint, value.Property, value.PropertyKey,
+        value.CurrentValue, value.Unit, default, 0, value.PropertyKeyName));
+
+    private static string MeterScaleName(ZwaveNodeValueDescriptor value) =>
+        value.PropertyKeyName ?? value.Label ?? value.PropertyKey ?? value.Property;
+
+    private static IEnumerable<DiscoveredUnmappedProperty> ProducedReadings(IEnumerable<ZwaveNodeValueDescriptor> values) => values
+        .Where(value => value.CommandClass == CommandClassIds.Meter && TypedKeyFor(value)?.EndsWith(ProducedSuffix, StringComparison.Ordinal) == true)
+        .Select(value => new DiscoveredUnmappedProperty(
+            TypedKeyFor(value)!, value.Label ?? MeterScaleName(value), IsControllable: false, ValueType: "number", Unit: value.Unit ?? MapDescriptor(value)?.Unit));
+
+    private static IEnumerable<DiscoveredUnmappedProperty> EndpointReadings(IEnumerable<ZwaveNodeValueDescriptor> values) => values
+        .Select(value => (Key: EndpointKey(TypedKeyFor(value)!, value.Endpoint ?? 0), Value: value, Unit: UnitOf(value)))
+        .DistinctBy(reading => reading.Key)
+        .Select(reading => new DiscoveredUnmappedProperty(
+            reading.Key,
+            $"{ReadingName(reading.Value)} ({reading.Value.EndpointLabel ?? $"endpoint {reading.Value.Endpoint ?? 0}"})",
+            IsControllable: false,
+            ValueType: IsFlag(reading.Value) ? "boolean" : "number",
+            Unit: reading.Unit));
+
+    private static bool IsFlag(ZwaveNodeValueDescriptor value) =>
+        value.CommandClass == CommandClassIds.BinarySensor
+        || (value.CommandClass == CommandClassIds.Notification && !TypedKeyFor(value)!.EndsWith(ZWaveNotificationValues.AlarmStatusSuffix, StringComparison.Ordinal));
+
+    private static string? UnitOf(ZwaveNodeValueDescriptor value) =>
+        HasCanonicalUnit(TypedKeyFor(value)!, value.Unit) ? MapDescriptor(value)?.Unit : value.Unit;
+
+    private static string ReadingName(ZwaveNodeValueDescriptor value) =>
+        value.CommandClass == CommandClassIds.Notification ? value.PropertyKey ?? value.Property : value.Label ?? value.PropertyKeyName ?? value.Property;
+
+    private static TypedDiscoveredDevice ClassifyMainReadings(string sourceId, string friendlyName, IReadOnlyList<ZwaveNodeValueDescriptor> values)
+    {
+        var batteryLow = values.Any(v => v.CommandClass == CommandClassIds.Battery && v.Property == "level")
+            ? new DiscoveredToggleFeature(BatteryLowKey, "Battery Low", IsControllable: false)
+            : null;
         var ccIds = values.Select(v => v.CommandClass).ToHashSet();
 
         if (ccIds.Contains(CommandClassIds.SwitchMultilevel) || ccIds.Contains(CommandClassIds.ColorSwitch))
@@ -331,7 +355,8 @@ public static class ZWaveCommandClassMapper
                     ?? new DiscoveredEnumFeature("lock_state", "Lock State", IsControllable: true, AllowedValues: new[] { LockStateTokens.Locked, LockStateTokens.Unlocked }),
                 BatteryLevel: ccIds.Contains(CommandClassIds.Battery)
                     ? new DiscoveredNumericFeature("battery", "Battery Level", IsControllable: false, MinValue: 0, MaxValue: 100, Step: 1, Unit: "%")
-                    : null);
+                    : null,
+                BatteryLow: batteryLow);
         }
 
         if (ccIds.Contains(CommandClassIds.ThermostatSetpoint))
@@ -347,7 +372,7 @@ public static class ZWaveCommandClassMapper
 
             return new DiscoveredClimateDevice(sourceId, friendlyName, null,
                 CurrentTemperature: new DiscoveredNumericFeature("temperature", "Current Temperature", IsControllable: false,
-                    Unit: TemperatureUnit(values.Where(IsTemperatureSensorValue))),
+                    Unit: CelsiusUnit),
                 TargetTemperature: new DiscoveredNumericFeature(targetType is null ? GenericSetpointKey : SetpointKeyFor(targetType),
                     "Target Temperature", IsControllable: targetType is not null, Unit: SetpointUnit(targetType)),
                 Mode: MapEnum("system_mode", "System Mode", new[] { "heat", "cool", "off", "auto" }, ZWaveCanonicalMaps.ClimateModeDiscovery),
@@ -381,33 +406,34 @@ public static class ZWaveCommandClassMapper
                 Channels: new[] { new DiscoveredSwitchChannel(1, "Switch", "state", IsControllable: true) });
         }
 
-        if (ccIds.Contains(CommandClassIds.Notification))
+        bool HasNotification(Func<string, bool> isType) =>
+            values.Any(v => v.CommandClass == CommandClassIds.Notification && isType(v.Property));
+
+        if (ccIds.Contains(CommandClassIds.Notification) || ccIds.Contains(CommandClassIds.BinarySensor))
         {
-            var hasSmokeNotification = values.Any(v =>
-                v.CommandClass == CommandClassIds.Notification &&
-                IsSmoke(v.PropertyKey ?? v.Property));
+            var hasSmokeNotification = HasNotification(ZWaveNotificationValues.IsSmokeAlarm);
+            var hasCoNotification = HasNotification(ZWaveNotificationValues.IsCarbonMonoxideAlarm);
+            var hasSmoke = hasSmokeNotification || HasBinarySensor(values, BinarySmokeKey);
+            var hasCo = hasCoNotification || HasBinarySensor(values, BinaryCarbonMonoxideKey);
 
-            var hasCoNotification = values.Any(v =>
-                v.CommandClass == CommandClassIds.Notification &&
-                IsCarbonMonoxide(v.PropertyKey ?? v.Property));
-
-            if (hasSmokeNotification || hasCoNotification)
+            if (hasSmoke || hasCo)
             {
                 var batteryLevel = ccIds.Contains(CommandClassIds.Battery)
                     ? new DiscoveredNumericFeature("battery", "Battery Level", IsControllable: false, MinValue: 0, MaxValue: 100, Step: 1, Unit: "%")
                     : null;
 
-                var enrichmentKey = hasSmokeNotification ? "smoke" : "co";
+                var enrichmentKey = hasSmoke ? ZWaveNotificationValues.SmokePrefix : ZWaveNotificationValues.CarbonMonoxidePrefix;
 
                 return new DiscoveredSmokeCoDetectorDevice(
                     sourceId, friendlyName, null,
-                    Smoke: hasSmokeNotification
-                        ? new DiscoveredToggleFeature("smoke", "Smoke Detected", IsControllable: false)
+                    Smoke: hasSmoke
+                        ? new DiscoveredToggleFeature(hasSmokeNotification ? ZWaveNotificationValues.Smoke : BinarySmokeKey, "Smoke Detected", IsControllable: false)
                         : null,
-                    CarbonMonoxide: hasCoNotification
-                        ? new DiscoveredToggleFeature("carbon_monoxide", "CO Detected", IsControllable: false)
+                    CarbonMonoxide: hasCo
+                        ? new DiscoveredToggleFeature(hasCoNotification ? ZWaveNotificationValues.CarbonMonoxide : BinaryCarbonMonoxideKey, "CO Detected", IsControllable: false)
                         : null,
                     BatteryLevel: batteryLevel,
+                    BatteryLow: batteryLow,
                     EndOfLife: new DiscoveredToggleFeature($"{enrichmentKey}_end_of_life", "End of Life", IsControllable: false),
                     FaultDetected: new DiscoveredToggleFeature($"{enrichmentKey}_fault", "Fault Detected", IsControllable: false),
                     Muted: new DiscoveredToggleFeature($"{enrichmentKey}_muted", "Alarm Muted", IsControllable: false),
@@ -419,11 +445,7 @@ public static class ZWaveCommandClassMapper
 
         if (ccIds.Contains(CommandClassIds.Notification))
         {
-            var hasGasNotification = values.Any(v =>
-                v.CommandClass == CommandClassIds.Notification &&
-                IsGas(v.PropertyKey ?? v.Property));
-
-            if (hasGasNotification)
+            if (HasNotification(ZWaveNotificationValues.IsGasAlarm))
             {
                 var batteryLevel = ccIds.Contains(CommandClassIds.Battery)
                     ? new DiscoveredNumericFeature("battery", "Battery Level", IsControllable: false, MinValue: 0, MaxValue: 100, Step: 1, Unit: "%")
@@ -434,6 +456,7 @@ public static class ZWaveCommandClassMapper
                     GasDetected: new DiscoveredToggleFeature("gas", "Gas Detected", IsControllable: false),
                     GasConcentration: null,
                     BatteryLevel: batteryLevel,
+                    BatteryLow: batteryLow,
                     EndOfLife: new DiscoveredToggleFeature("gas_end_of_life", "End of Life", IsControllable: false),
                     FaultDetected: new DiscoveredToggleFeature("gas_fault", "Fault Detected", IsControllable: false),
                     Muted: new DiscoveredToggleFeature("gas_muted", "Alarm Muted", IsControllable: false),
@@ -448,28 +471,33 @@ public static class ZWaveCommandClassMapper
         {
             bool HasSensorKey(string canonicalKey) => values.Any(v =>
                 v.CommandClass == CommandClassIds.SensorMultilevel &&
-                CanonicalSensorKeyFor(v.PropertyKey ?? v.Property) == canonicalKey);
+                CanonicalSensorKeyFor(v.PropertyKey ?? v.Property) == canonicalKey &&
+                HasCanonicalUnit(canonicalKey, v.Unit));
 
-            bool HasNotificationKey(string canonicalKey) => values.Any(v =>
-                v.CommandClass == CommandClassIds.Notification &&
-                CanonicalNotificationKeyFor(v.PropertyKey ?? v.Property) == canonicalKey);
+            DiscoveredToggleFeature? Toggle(string? notificationKey, string? binarySensorKey, string displayName)
+            {
+                var hasNotification = notificationKey is not null && values.Any(v =>
+                    v.CommandClass == CommandClassIds.Notification &&
+                    ZWaveNotificationValues.KeyFor(v.Property, v.PropertyKey) == notificationKey);
+                if (hasNotification) return new DiscoveredToggleFeature(notificationKey!, displayName, IsControllable: false);
+                return binarySensorKey is not null && HasBinarySensor(values, binarySensorKey)
+                    ? new DiscoveredToggleFeature(binarySensorKey, displayName, IsControllable: false)
+                    : null;
+            }
 
             bool HasMeterKey(string canonicalKey) => values.Any(v =>
                 v.CommandClass == CommandClassIds.Meter &&
-                CanonicalMeterKeyFor(v.PropertyKeyName ?? v.Label ?? v.PropertyKey ?? v.Property) == canonicalKey);
+                CanonicalMeterKeyFor(MeterScaleName(v)) == canonicalKey);
 
             bool hasPower = HasSensorKey("power") || HasMeterKey("power");
             bool hasVoltage = HasSensorKey("voltage") || HasMeterKey("voltage");
             bool hasCurrent = HasSensorKey("current") || HasMeterKey("current");
             bool hasEnergy = HasMeterKey("energy");
 
-            bool hasMotionNotification = HasNotificationKey("motion");
-            bool hasBinarySensor = ccIds.Contains(CommandClassIds.BinarySensor);
-
             return new DiscoveredSensorDevice(sourceId, friendlyName, null,
                 Temperature: HasSensorKey("temperature")
                     ? new DiscoveredNumericFeature("temperature", "Temperature", IsControllable: false,
-                        Unit: TemperatureUnit(values.Where(IsTemperatureSensorValue)))
+                        Unit: CelsiusUnit)
                     : null,
                 Humidity: HasSensorKey("humidity")
                     ? new DiscoveredNumericFeature("humidity", "Humidity", IsControllable: false, Unit: "%")
@@ -477,15 +505,12 @@ public static class ZWaveCommandClassMapper
                 Illuminance: HasSensorKey("illuminance")
                     ? new DiscoveredNumericFeature("illuminance", "Illuminance", IsControllable: false, Unit: "lx")
                     : null,
-                MotionDetected: hasBinarySensor || hasMotionNotification
-                    ? new DiscoveredToggleFeature("motion", "Motion Detected", IsControllable: false)
-                    : null,
+                MotionDetected: Toggle(ZWaveNotificationValues.Motion, BinaryMotionKey, "Motion Detected"),
                 BatteryLevel: ccIds.Contains(CommandClassIds.Battery)
                     ? new DiscoveredNumericFeature("battery", "Battery Level", IsControllable: false, MinValue: 0, MaxValue: 100, Step: 1, Unit: "%")
                     : null,
-                ContactOpen: HasNotificationKey("contact")
-                    ? new DiscoveredToggleFeature("contact", "Contact Open", IsControllable: false)
-                    : null,
+                BatteryLow: batteryLow,
+                ContactOpen: Toggle(ZWaveNotificationValues.Contact, BinaryContactKey, "Contact Open"),
                 Co2: HasSensorKey("co2")
                     ? new DiscoveredNumericFeature("co2", "Carbon Dioxide", IsControllable: false, Unit: "ppm")
                     : null,
@@ -526,20 +551,13 @@ public static class ZWaveCommandClassMapper
                 Current: hasCurrent
                     ? new DiscoveredNumericFeature("current", "Current", IsControllable: false, Unit: "A")
                     : null,
-                OccupancyDetected: HasNotificationKey("occupancy")
-                    ? new DiscoveredToggleFeature("occupancy", "Occupancy Detected", IsControllable: false)
-                    : null,
+                OccupancyDetected: Toggle(ZWaveNotificationValues.Occupancy, null, "Occupancy Detected"),
                 PresenceDetected: null,
-                LeakDetected: HasNotificationKey("leak")
-                    ? new DiscoveredToggleFeature("leak", "Leak Detected", IsControllable: false)
-                    : null,
-                VibrationDetected: HasNotificationKey("vibration")
-                    ? new DiscoveredToggleFeature("vibration", "Vibration Detected", IsControllable: false)
-                    : null,
-                TamperDetected: HasNotificationKey("tamper")
-                    ? new DiscoveredToggleFeature("tamper", "Tamper Detected", IsControllable: false)
-                    : null,
-                GasDetected: null);
+                LeakDetected: Toggle(ZWaveNotificationValues.Leak, BinaryLeakKey, "Leak Detected"),
+                VibrationDetected: Toggle(null, BinaryVibrationKey, "Vibration Detected"),
+                TamperDetected: Toggle(ZWaveNotificationValues.Tamper, BinaryTamperKey, "Tamper Detected"),
+                GasDetected: null,
+                UnmappedProperties: ReadingsInOtherUnits(values));
         }
 
         if (ccIds.Contains(CommandClassIds.CentralScene))
@@ -578,20 +596,23 @@ public static class ZWaveCommandClassMapper
 
     internal const string TypedSetpointKeyPrefix = "setpoint:";
 
+    internal const string BatteryLevelKey = "battery";
+
+    internal const string BatteryLowKey = "battery_low";
+
     internal const string CentralSceneProperty = "scene";
 
     private const string CelsiusUnit = "°C";
 
     private const string FahrenheitUnit = "°F";
 
-    private static bool IsTemperatureSensorValue(ZwaveNodeValueDescriptor v) =>
-        v.CommandClass == CommandClassIds.SensorMultilevel && CanonicalSensorKeyFor(v.PropertyKey ?? v.Property) == "temperature";
-
     private static string TemperatureUnit(IEnumerable<ZwaveNodeValueDescriptor> values) =>
-        values.Any(v => string.Equals(v.Unit?.Trim(), FahrenheitUnit, StringComparison.OrdinalIgnoreCase)) ? FahrenheitUnit : CelsiusUnit;
+        values.Any(v => IsFahrenheit(v.Unit)) ? FahrenheitUnit : CelsiusUnit;
 
-    internal static bool IsFahrenheit(DiscoveredNumericFeature? feature) =>
-        string.Equals(feature?.Unit, FahrenheitUnit, StringComparison.Ordinal);
+    internal static bool IsFahrenheit(string? unit) => string.Equals(unit?.Trim(), FahrenheitUnit, StringComparison.Ordinal);
+
+    private static object? Celsius(ZwaveValueUpdateEnvelope e) =>
+        IsFahrenheit(e.Unit) && TryCoerceDouble(e.Value, out var fahrenheit) ? UnitConverters.FahrenheitToCelsius(fahrenheit) : e.Value;
 
     private static string SetpointKeyFor(string setpointType) => TypedSetpointKeyPrefix + setpointType;
 
@@ -643,10 +664,10 @@ public static class ZWaveCommandClassMapper
         new("brightness", e.Value, "%", "light");
 
     private static MappedFeature MapColorSwitch(ZwaveValueUpdateEnvelope e) =>
-        new($"color_{(e.PropertyKey ?? e.Property).ToLowerInvariant()}", e.Value, null, "light");
+        new($"color_{(e.PropertyKeyName ?? e.PropertyKey ?? e.Property).ToLowerInvariant()}", e.Value, null, "light");
 
     private static MappedFeature MapThermostatSetpoint(ZwaveValueUpdateEnvelope e) =>
-        new(e.PropertyKey is null ? GenericSetpointKey : SetpointKeyFor(e.PropertyKey), e.Value, "°C", "climate");
+        new(e.PropertyKey is null ? GenericSetpointKey : SetpointKeyFor(e.PropertyKey), Celsius(e), "°C", "climate");
 
     private static MappedFeature MapThermostatMode(ZwaveValueUpdateEnvelope e) =>
         new("system_mode", e.Value, null, "climate");
@@ -657,7 +678,7 @@ public static class ZWaveCommandClassMapper
         var canonicalKey = CanonicalSensorKeyFor(zwaveName);
         return canonicalKey switch
         {
-            "temperature" => new MappedFeature("temperature", e.Value, "°C", "sensor"),
+            "temperature" => new MappedFeature("temperature", Celsius(e), "°C", "sensor"),
             "humidity" => new MappedFeature("humidity", e.Value, "%", "sensor"),
             "illuminance" => new MappedFeature("illuminance", e.Value, "lx", "sensor"),
             "co2" => new MappedFeature("co2", e.Value, "ppm", "sensor"),
@@ -665,7 +686,7 @@ public static class ZWaveCommandClassMapper
             "pm1" => new MappedFeature("pm1", e.Value, "µg/m³", "sensor"),
             "pm25" => new MappedFeature("pm25", e.Value, "µg/m³", "sensor"),
             "pm10" => new MappedFeature("pm10", e.Value, "µg/m³", "sensor"),
-            "formaldehyde" => new MappedFeature("formaldehyde", e.Value, "µg/m³", "sensor"),
+            "formaldehyde" => new MappedFeature("formaldehyde", FormaldehydeMicrogramsPerCubicMeter(e.Value), "µg/m³", "sensor"),
             "soil_moisture" => new MappedFeature("soil_moisture", e.Value, "%", "sensor"),
             "loudness" => new MappedFeature("loudness", e.Value, "dB", "sensor"),
             "ultraviolet" => new MappedFeature("ultraviolet", e.Value, "UV Index", "sensor"),
@@ -682,10 +703,10 @@ public static class ZWaveCommandClassMapper
         var canonicalKey = CanonicalMeterKeyFor(scaleName);
         return canonicalKey switch
         {
-            "energy" => new MappedFeature("energy", e.Value, "kWh", "sensor"),
-            "power" => new MappedFeature("power", e.Value, "W", "sensor"),
-            "voltage" => new MappedFeature("voltage", e.Value, "V", "sensor"),
-            "current" => new MappedFeature("current", e.Value, "A", "sensor"),
+            "energy" or "energy" + ProducedSuffix => new MappedFeature(canonicalKey, e.Value, "kWh", "sensor"),
+            "power" or "power" + ProducedSuffix => new MappedFeature(canonicalKey, e.Value, "W", "sensor"),
+            "voltage" or "voltage" + ProducedSuffix => new MappedFeature(canonicalKey, e.Value, "V", "sensor"),
+            "current" or "current" + ProducedSuffix => new MappedFeature(canonicalKey, e.Value, "A", "sensor"),
             _ => new MappedFeature(
                 $"meter_{(scaleName ?? "unknown").ToLowerInvariant().Replace(' ', '_')}", e.Value, e.Unit, "sensor")
         };
@@ -693,39 +714,90 @@ public static class ZWaveCommandClassMapper
 
     private static MappedFeature MapNotification(ZwaveValueUpdateEnvelope e)
     {
-        var zwaveType = e.PropertyKey ?? e.Property;
-
-        if (IsSmoke(zwaveType))
-            return new MappedFeature("smoke", e.Value, null, "smokecodetector");
-
-        if (IsCarbonMonoxide(zwaveType))
-            return new MappedFeature("carbon_monoxide", e.Value, null, "smokecodetector");
-
-        if (IsGas(zwaveType))
-            return new MappedFeature("gas", e.Value, null, "gasdetector");
-
-        var canonicalKey = CanonicalNotificationKeyFor(zwaveType);
-
-        if (canonicalKey is null)
-        {
-            var raw = zwaveType.ToLowerInvariant().Replace(' ', '_').Replace('/', '_');
-            return new MappedFeature($"notification_{raw}", e.Value, null, "sensor");
-        }
-
-        return new MappedFeature(canonicalKey, e.Value, null, "sensor");
+        var key = ZWaveNotificationValues.KeyFor(e.Property, e.PropertyKey);
+        return key is null
+            ? new MappedFeature(ZWaveNotificationValues.RawKeyFor(e.Property, e.PropertyKey), e.Value, null, "sensor")
+            : new MappedFeature(key, ZWaveNotificationValues.ReadState(key, TryCoerceInt(e.Value, out var code) ? code : null), null, "sensor");
     }
 
+    private const string BinaryMotionKey = "binary_motion";
+    private const string BinaryContactKey = "binary_contact";
+    private const string BinaryLeakKey = "binary_leak";
+    private const string BinaryTamperKey = "binary_tamper";
+    private const string BinaryVibrationKey = "binary_vibration";
+    private const string BinarySmokeKey = "binary_smoke";
+    private const string BinaryCarbonMonoxideKey = "binary_carbon_monoxide";
+
+    private static string? BinarySensorKeyFor(string sensorType) => sensorType switch
+    {
+        "Motion" or "Any" or "General Purpose" or "Aux" => BinaryMotionKey,
+        "Door/Window" => BinaryContactKey,
+        "Water" => BinaryLeakKey,
+        "Tamper" => BinaryTamperKey,
+        "Glass Break" => BinaryVibrationKey,
+        "Smoke" => BinarySmokeKey,
+        "CO" => BinaryCarbonMonoxideKey,
+        _ => null,
+    };
+
+    private static bool HasBinarySensor(IReadOnlyList<ZwaveNodeValueDescriptor> values, string key) =>
+        values.Any(v => v.CommandClass == CommandClassIds.BinarySensor && BinarySensorKeyFor(v.Property) == key);
+
     private static MappedFeature MapBinarySensor(ZwaveValueUpdateEnvelope e) =>
-        new("motion", e.Value, null, "sensor");
+        new(BinarySensorKeyFor(e.Property) ?? "binary_sensor_" + e.Property.ToLowerInvariant().Replace(' ', '_'), e.Value, null, "sensor");
+
+    private const double FormaldehydeMicrogramsPerMole = 30_026_000;
+
+    private static object? FormaldehydeMicrogramsPerCubicMeter(object? molesPerCubicMeter) =>
+        TryCoerceDouble(molesPerCubicMeter, out var moles) ? moles * FormaldehydeMicrogramsPerMole : molesPerCubicMeter;
+
+    private static bool TryCoerceDouble(object? value, out double result)
+    {
+        switch (value)
+        {
+            case System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.Number } element:
+                result = element.GetDouble();
+                return true;
+            case int or long or double:
+                result = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+                return true;
+            default:
+                result = 0;
+                return false;
+        }
+    }
+
+    private static bool HasCanonicalUnit(string canonicalKey, string? unit) => unit is null || canonicalKey switch
+    {
+        "humidity" => unit == "%",
+        "illuminance" => unit is "Lux" or "lx",
+        "power" => unit == "W",
+        "voltage" => unit == "V",
+        "current" => unit == "A",
+        "voc" or "pm1" or "pm25" or "pm10" => unit == "µg/m³",
+        _ => true,
+    };
+
+    private static List<DiscoveredUnmappedProperty>? ReadingsInOtherUnits(IReadOnlyList<ZwaveNodeValueDescriptor> values)
+    {
+        var readings = values
+            .Where(v => v.CommandClass == CommandClassIds.SensorMultilevel)
+            .Select(v => (Key: CanonicalSensorKeyFor(v.PropertyKey ?? v.Property), Value: v))
+            .Where(reading => reading.Key is not null && !HasCanonicalUnit(reading.Key, reading.Value.Unit))
+            .DistinctBy(reading => reading.Key)
+            .Select(reading => new DiscoveredUnmappedProperty(
+                reading.Key!, reading.Value.Label ?? reading.Value.Property, IsControllable: false, ValueType: "number", Unit: reading.Value.Unit))
+            .ToList();
+        return readings.Count > 0 ? readings : null;
+    }
 
     private static MappedFeature MapBattery(ZwaveValueUpdateEnvelope e)
     {
         var key = (e.Property ?? string.Empty).ToLowerInvariant();
         return key switch
         {
-            "level" => new MappedFeature("battery", e.Value, "%", "sensor"),
-            "islow" or "low" => new MappedFeature("battery_low", e.Value, null, "sensor"),
-            _ => new MappedFeature("battery", e.Value, "%", "sensor")
+            "islow" => new MappedFeature(BatteryLowKey, e.Value, null, "sensor"),
+            _ => new MappedFeature(BatteryLevelKey, e.Value, "%", "sensor")
         };
     }
 

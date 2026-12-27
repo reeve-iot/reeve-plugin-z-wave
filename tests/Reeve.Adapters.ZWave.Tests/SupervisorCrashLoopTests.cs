@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using Reeve.Adapters.ZWave.TestSupport;
 using Xunit;
 
 namespace Reeve.Adapters.ZWave.Tests;
@@ -25,8 +26,13 @@ public class SupervisorCrashLoopTests
         mockProcess.IsRunning.Returns(true);
         mockProcess.ExitedTask.Returns(Task.FromResult(1));
 
+        var created = new ChangeSignal();
         var mockFactory = Substitute.For<IZwaveJsServerProcessFactory>();
-        mockFactory.Create().Returns(mockProcess);
+        mockFactory.Create().Returns(_ =>
+        {
+            created.Raise();
+            return mockProcess;
+        });
 
         var mockProbe = Substitute.For<IZwaveJsServerHealthProbe>();
         mockProbe.IsListeningAsync(Arg.Any<int>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
@@ -47,12 +53,7 @@ public class SupervisorCrashLoopTests
         try
         {
             await supervisor.StartAsync(cts.Token);
-            while (mockFactory.ReceivedCalls().Count() < 2 && !cts.IsCancellationRequested)
-            {
-                await Task.Delay(20, CancellationToken.None);
-            }
-
-            Assert.True(mockFactory.ReceivedCalls().Count() >= 2);
+            await created.UntilAsync(() => mockFactory.ReceivedCalls().Count() >= 2, "a second start of the server");
         }
         finally
         {
@@ -79,8 +80,13 @@ public class SupervisorCrashLoopTests
         mockProcess.IsRunning.Returns(false);
         mockProcess.ExitedTask.Returns(Task.FromResult(1));
 
+        var created = new ChangeSignal();
         var mockFactory = Substitute.For<IZwaveJsServerProcessFactory>();
-        mockFactory.Create().Returns(mockProcess);
+        mockFactory.Create().Returns(_ =>
+        {
+            created.Raise();
+            return mockProcess;
+        });
 
         var mockProbe = Substitute.For<IZwaveJsServerHealthProbe>();
         mockProbe.IsListeningAsync(Arg.Any<int>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
@@ -99,13 +105,7 @@ public class SupervisorCrashLoopTests
         try
         {
             await supervisor.StartAsync(CancellationToken.None);
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-            while (supervisor.RestartCount == 0 && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(10);
-            }
-
-            Assert.True(supervisor.RestartCount > 0);
+            await created.UntilAsync(() => supervisor.RestartCount > 0, "a counted start of the server");
         }
         finally
         {

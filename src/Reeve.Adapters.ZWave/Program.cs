@@ -13,7 +13,11 @@ var host = builder.Build();
 {
     var logger = host.Services.GetRequiredService<ILogger<Program>>();
     var options = host.Services.GetRequiredService<IOptions<ZWaveAdapterOptions>>().Value;
-    if (!options.NetworkKeysConfigured)
+    if (options.NetworkKeyError is { } networkKeyError)
+    {
+        logger.LogError("Z-Wave network keys refused, zwave-js-server is not started: {Reason}", networkKeyError);
+    }
+    else if (!options.NetworkKeysConfigured)
     {
         logger.LogWarning("s2_inclusion_disabled — no Z-Wave network keys configured; secure inclusion will be rejected");
     }

@@ -13,13 +13,18 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
 
     private readonly ILogger<ZwaveJsWebSocketClient> _logger;
     private readonly ZWaveMetrics _metrics;
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<ZwaveJsResultEnvelope>> _pending = new();
+    private readonly ConcurrentDictionary<string, PendingAnswer> _pending = new();
     private readonly SemaphoreSlim _sendLock = new(1, 1);
 
     private ClientWebSocket? _socket;
     private CancellationTokenSource? _receiveCts;
     private Task? _receiveLoop;
     private long _messageCounter;
+
+    private sealed record PendingAnswer(Func<ZwaveJsResultEnvelope, Task>? ApplyInMessageOrder)
+    {
+        public TaskCompletionSource<ZwaveJsResultEnvelope> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 
     public ZwaveJsWebSocketClient(ILogger<ZwaveJsWebSocketClient> logger, ZWaveMetrics metrics)
     {
@@ -35,6 +40,8 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public event Func<int, Task>? NodeRemoved;
     public event Func<int, Task>? NodeInterviewCompleted;
     public event Func<int, bool, Task>? NodeInterviewFailed;
+    public event Func<int, bool, Task>? NodeReachabilityChanged;
+    public event Func<NodeValueUnitEvent, Task>? NodeValueUnitReported;
     public event Func<string, Task>? Disconnected;
 
     public async Task ConnectAsync(Uri endpoint, CancellationToken cancellationToken)
@@ -89,11 +96,8 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public Task SetApiSchemaAsync(CancellationToken cancellationToken) =>
         SendCommandAsync("set_api_schema", new SetApiSchemaArgs(ZwaveJsProtocol.SchemaVersion), cancellationToken);
 
-    public async Task StartListeningAsync(CancellationToken cancellationToken)
-    {
-        var result = await SendCommandAsync("start_listening", new StartListeningArgs(), cancellationToken);
-        await SeedFromStartListeningAsync(result);
-    }
+    public Task StartListeningAsync(CancellationToken cancellationToken) =>
+        SendCommandAsync("start_listening", new StartListeningArgs(), cancellationToken, DefaultCommandTimeout, SeedFromStartListeningAsync);
 
     internal async Task SeedFromStartListeningAsync(ZwaveJsResultEnvelope result)
     {
@@ -116,9 +120,23 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public Task<ZwaveJsResultEnvelope> RefreshInfoAsync(int nodeId, CancellationToken cancellationToken) =>
         SendCommandAsync("node.refresh_info", new NodeRefreshInfoArgs(nodeId), cancellationToken, TimeSpan.FromSeconds(120));
 
-    public async Task<NodeInfo?> GetCurrentNodeInfoAsync(int nodeId, CancellationToken cancellationToken)
+    public async Task<bool> ReadNodeAsync(int nodeId, Action<NodeInfo> applyInMessageOrder, CancellationToken cancellationToken)
     {
-        var result = await SendCommandAsync("start_listening", new StartListeningArgs(), cancellationToken, TimeSpan.FromSeconds(120));
+        var found = false;
+        await SendCommandAsync("start_listening", new StartListeningArgs(), cancellationToken, TimeSpan.FromSeconds(120), result =>
+        {
+            if (NodeIn(result, nodeId) is { } node)
+            {
+                applyInMessageOrder(node);
+                found = true;
+            }
+            return Task.CompletedTask;
+        });
+        return found;
+    }
+
+    private static NodeInfo? NodeIn(ZwaveJsResultEnvelope result, int nodeId)
+    {
         if (!result.Success || result.Result is not JsonObject resultObj ||
             resultObj["state"] is not JsonObject stateObj || stateObj["nodes"] is not JsonArray nodes)
         {
@@ -143,7 +161,8 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         SendCommandAsync(command, args, cancellationToken, DefaultCommandTimeout);
 
     private async Task<ZwaveJsResultEnvelope> SendCommandAsync(
-        string command, object? args, CancellationToken cancellationToken, TimeSpan timeout)
+        string command, object? args, CancellationToken cancellationToken, TimeSpan timeout,
+        Func<ZwaveJsResultEnvelope, Task>? applyInMessageOrder = null)
     {
         var socket = _socket;
         if (socket is null || socket.State != WebSocketState.Open)
@@ -152,8 +171,8 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         }
 
         var messageId = Interlocked.Increment(ref _messageCounter).ToString(CultureInfo.InvariantCulture);
-        var tcs = new TaskCompletionSource<ZwaveJsResultEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[messageId] = tcs;
+        var pending = new PendingAnswer(applyInMessageOrder);
+        _pending[messageId] = pending;
 
         var envelope = new JsonObject
         {
@@ -190,7 +209,12 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(timeout);
-            return await tcs.Task.WaitAsync(timeoutCts.Token);
+            return await pending.Completion.Task.WaitAsync(timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new ZwaveJsProtocolException(
+                $"zwave-js did not answer within {timeout.TotalSeconds:0} s.", Contracts.ZwaveErrorCodes.CommandTimedOut);
         }
         finally
         {
@@ -261,10 +285,10 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
             var success = obj["success"]?.GetValue<bool>() ?? false;
             var resultNode = obj["result"];
             var errorCode = obj["errorCode"]?.GetValue<string>();
-            var message = obj["message"]?.GetValue<string>();
-            if (_pending.TryGetValue(messageId, out var tcs))
+            var message = (obj["message"] ?? obj["zwaveErrorMessage"])?.GetValue<string>();
+            if (_pending.TryGetValue(messageId, out var pending))
             {
-                tcs.TrySetResult(new ZwaveJsResultEnvelope(messageId, success, resultNode, errorCode, message));
+                await AnswerAsync(pending, new ZwaveJsResultEnvelope(messageId, success, resultNode, errorCode, message));
             }
             return;
         }
@@ -272,6 +296,19 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         if (type == ZwaveJsProtocol.EventType)
         {
             await DispatchEventAsync(obj);
+        }
+    }
+
+    private static async Task AnswerAsync(PendingAnswer pending, ZwaveJsResultEnvelope answer)
+    {
+        try
+        {
+            if (pending.ApplyInMessageOrder is not null) await pending.ApplyInMessageOrder(answer);
+            pending.Completion.TrySetResult(answer);
+        }
+        catch (Exception ex)
+        {
+            pending.Completion.TrySetException(ex);
         }
     }
 
@@ -292,6 +329,19 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
                 break;
             case "value notification":
                 await RaiseNodeValueUpdatedAsync(eventObj, isMomentary: true);
+                break;
+            case "notification":
+                await RaiseLowBatteryAsync(eventObj);
+                break;
+            case "metadata updated":
+                await RaiseNodeValueUnitAsync(eventObj);
+                break;
+            case "dead":
+            case "alive":
+                if (eventObj["nodeId"]?.GetValue<int>() is int changedNodeId && NodeReachabilityChanged is not null)
+                {
+                    await NodeReachabilityChanged.Invoke(changedNodeId, eventName == "alive");
+                }
                 break;
             case "node added":
                 await RaiseNodeAddedAsync(eventObj);
@@ -356,6 +406,31 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         await NodeValueUpdated.Invoke(new NodeValueUpdatedEvent(nodeId, descriptor, isMomentary));
     }
 
+    private async Task RaiseLowBatteryAsync(JsonObject eventObj)
+    {
+        if (NodeValueUpdated is null || eventObj["nodeId"]?.GetValue<int>() is not int nodeId) return;
+        if (eventObj["ccId"]?.GetValue<int>() != BatteryCommandClass || ReadLooseString((eventObj["args"] as JsonObject)?["eventType"]) != "battery low") return;
+
+        await NodeValueUpdated.Invoke(new NodeValueUpdatedEvent(nodeId, new NodeValueDescriptor(
+            BatteryCommandClass, "Battery", "isLow", PropertyKey: null, eventObj["endpointIndex"]?.GetValue<int>(), NewValue: true, PrevValue: null)));
+    }
+
+    private const int BatteryCommandClass = 0x80;
+
+    private async Task RaiseNodeValueUnitAsync(JsonObject eventObj)
+    {
+        if (NodeValueUnitReported is null || eventObj["nodeId"]?.GetValue<int>() is not int nodeId) return;
+        if (eventObj["args"] is not JsonObject args || args["metadata"] is not JsonObject metadata) return;
+
+        await NodeValueUnitReported.Invoke(new NodeValueUnitEvent(
+            nodeId,
+            CommandClass: args["commandClass"]?.GetValue<int>() ?? 0,
+            Property: ReadLooseString(args["property"]) ?? string.Empty,
+            PropertyKey: ReadLooseString(args["propertyKey"]),
+            Endpoint: args["endpoint"]?.GetValue<int>(),
+            Unit: metadata["unit"]?.GetValue<string>()));
+    }
+
     private async Task RaiseNodeAddedAsync(JsonObject eventObj)
     {
         var nodeObj = eventObj["node"] as JsonObject ?? eventObj;
@@ -394,7 +469,7 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     private static NodeInfo? ParseNodeInfo(JsonObject nodeObj, int? fallbackNodeId = null)
     {
         var nodeId = nodeObj["nodeId"]?.GetValue<int>() ?? fallbackNodeId ?? -1;
-        if (nodeId < 0) return null;
+        if (nodeId < 0 || ReadBool(nodeObj["isControllerNode"]) == true) return null;
 
         var endpointLabels = new Dictionary<int, string>();
         if (nodeObj["endpoints"] is JsonArray endpointsArray)
@@ -443,15 +518,19 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
             ProductId: ReadHexId(nodeObj["productId"]),
             ProductType: ReadHexId(nodeObj["productType"]),
             DeviceClass: ((nodeObj["deviceClass"] as JsonObject)?["generic"] as JsonObject)?["label"]?.GetValue<string>(),
-            Values: values);
+            Values: values,
+            IsDead: nodeObj["status"] is JsonValue status && status.TryGetValue<int>(out var statusCode) && statusCode == DeadNodeStatus,
+            AwaitsContact: ReadBool(nodeObj["ready"]) == false && ReadLooseString(nodeObj["interviewStage"]) == CompletedInterviewStage);
     }
 
-    // zwave-js marks user codes, admin codes and credentials secret in their metadata; the command class check also
-    // covers a value whose metadata did not come along.
     private static bool IsSecretValue(JsonObject value, JsonObject? metadata) =>
         (value["commandClass"] is JsonValue commandClass && commandClass.TryGetValue<int>(out var id)
-            && Reeve.Adapters.ZWave.Contracts.ZWaveSecretCommandClasses.Ids.Contains(id))
+            && Contracts.ZWaveSecretCommandClasses.Ids.Contains(id))
         || (metadata?["secret"] is JsonValue secret && secret.TryGetValue<bool>(out var isSecret) && isSecret);
+
+    private const int DeadNodeStatus = 3;
+
+    private const string CompletedInterviewStage = "Complete";
 
     private static string? ReadHexId(JsonNode? node) =>
         node is JsonValue v && v.TryGetValue<int>(out var id)
@@ -470,11 +549,13 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         FailPending(reason);
     }
 
+    internal const string DisconnectedErrorCode = "websocket_disconnected";
+
     private void FailPending(string reason)
     {
-        foreach (var tcs in _pending.Values)
+        foreach (var pending in _pending.Values)
         {
-            tcs.TrySetException(new ZwaveJsProtocolException($"WebSocket disconnected: {reason}", "websocket_disconnected"));
+            pending.Completion.TrySetException(new ZwaveJsProtocolException($"WebSocket disconnected: {reason}", DisconnectedErrorCode));
         }
         _pending.Clear();
     }

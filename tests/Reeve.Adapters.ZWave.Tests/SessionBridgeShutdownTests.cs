@@ -1,6 +1,7 @@
 using AwesomeAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Reeve.Adapters.ZWave.TestSupport;
 using Xunit;
 
 namespace Reeve.Adapters.ZWave.Tests;
@@ -27,11 +28,12 @@ public sealed class SessionBridgeShutdownTests
         var bridge = new SessionBridge(
             NullLogger<SessionBridge>.Instance, options, ws, supervisor, metrics,
             transportFactory: gateway, healthSource: new FakeHealthSource { IsHealthy = true });
+        ws.Changed = gateway.Changed.Raise;
         bool? loopEndedAtTeardown = null;
         ws.OnDisconnect = () => loopEndedAtTeardown ??= bridge.ExecuteTask?.IsCompleted;
 
         await bridge.StartAsync(CancellationToken.None);
-        await gateway.WaitUntilAsync(() => ws.ConnectCalls >= 1, TimeSpan.FromSeconds(10), CancellationToken.None);
+        await gateway.WaitUntilAsync(() => ws.ConnectCalls >= 1);
         await bridge.StopAsync(CancellationToken.None);
 
         loopEndedAtTeardown.Should().BeTrue(
@@ -54,6 +56,7 @@ public sealed class SessionBridgeShutdownTests
         private readonly TaskCompletionSource<int> _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int? Id => 1;
         public bool IsRunning => !_exited.Task.IsCompleted;
+        public string? FailureCause { get; init; }
         public Task<int> ExitedTask => _exited.Task;
         public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 

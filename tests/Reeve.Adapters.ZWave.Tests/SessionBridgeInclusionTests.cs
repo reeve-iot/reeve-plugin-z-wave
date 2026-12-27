@@ -2,10 +2,13 @@ using System.Text.Json;
 using AwesomeAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
+using NSubstitute;
 using Reeve.Adapters.Protocol;
 using Reeve.Adapters.Protocol.Session;
 using Reeve.Adapters.Protocol.Session.Client;
 using Reeve.Adapters.ZWave.Contracts;
+using Reeve.Adapters.ZWave.TestSupport;
 using Xunit;
 
 namespace Reeve.Adapters.ZWave.Tests;
@@ -13,11 +16,11 @@ namespace Reeve.Adapters.ZWave.Tests;
 public sealed class SessionBridgeInclusionTests : IAsyncLifetime
 {
     private const string InstanceId = "test-adapter";
-    private const string Key = "00112233445566778899AABBCCDDEEFF";
+    private static string Key(char digit) => new(digit, 32);
 
     private readonly FakeZwaveJsWebSocketClient _ws = new();
     private readonly SessionTestGateway _gateway = new();
-    private readonly ManualTimeProvider _time = new(DateTimeOffset.Parse("2026-11-20T10:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.Parse("2026-11-20T10:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
     private SessionBridge _bridge = null!;
     private WorkloadSessionClient _client = null!;
     private CancellationTokenSource _cts = null!;
@@ -25,19 +28,21 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
+        _ws.Changed = _gateway.Changed.Raise;
         var options = Options.Create(new ZWaveAdapterOptions
         {
             AdapterInstanceId = InstanceId,
-            NetworkKeyS0 = Key,
-            NetworkKeyS2Unauthenticated = Key,
-            NetworkKeyS2Authenticated = Key,
-            NetworkKeyS2AccessControl = Key,
+            NetworkKeyS0 = Key('a'),
+            NetworkKeyS2Unauthenticated = Key('b'),
+            NetworkKeyS2Authenticated = Key('c'),
+            NetworkKeyS2AccessControl = Key('d'),
         });
         _bridge = new SessionBridge(
             NullLogger<SessionBridge>.Instance,
             options,
             _ws,
-            supervisor: null!,
+            new ZwaveJsServerSupervisor(options, Substitute.For<IZwaveJsServerProcessFactory>(), Substitute.For<IZwaveJsServerHealthProbe>(),
+                NullLogger<ZwaveJsServerSupervisor>.Instance, new ZWaveMetrics()),
             metrics: new ZWaveMetrics(),
             transportFactory: _gateway,
             healthSource: new FakeHealthSource { IsHealthy = true },
@@ -56,6 +61,7 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         static Task NoDelay(TimeSpan _, CancellationToken __) => Task.CompletedTask;
         _client = new WorkloadSessionClient(sessionOptions, _gateway, _bridge, observer: null, delay: NoDelay, heartbeatDelay: NoDelay);
         _bridge.AttachClientForTest(_client);
+        _bridge.SetDiscoveryReadyForTest();
 
         _cts = new CancellationTokenSource();
         _clientLoop = Task.Run(() => _client.RunAsync(_cts.Token));
@@ -69,6 +75,27 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         try { await _clientLoop; } catch { }
         await _client.DisposeAsync();
     }
+
+    [Fact]
+    public async Task A_begin_waits_until_zwave_js_has_answered_a_running_stop()
+    {
+        var stopped = new TaskCompletionSource<ZwaveJsResultEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ws.StopInclusionResponder = () => stopped.Task;
+
+        var stop = HandleAsync(new ZwaveControlCommand(InstanceId, Guid.NewGuid(), "stop_inclusion", null, null));
+        var begin = HandleAsync(new ZwaveControlCommand(InstanceId, Guid.NewGuid(), "begin_inclusion", null, "Insecure"));
+        _ws.ControlActions.Should().Equal("stop_inclusion");
+
+        stopped.SetResult(new ZwaveJsResultEnvelope("m", true, null, null, null));
+
+        (await stop).Success.Should().BeTrue();
+        (await begin).Success.Should().BeTrue();
+        _ws.ControlActions.Should().Equal("stop_inclusion", "begin_inclusion");
+    }
+
+    private Task<AdapterCommandResponse> HandleAsync(ZwaveControlCommand command) =>
+        _bridge.HandleCommandAsync(
+            new AdapterCommand(SessionBridge.ControlCommandKind, command.CorrelationId, JsonSerializer.Serialize(command)), _cts.Token).AsTask();
 
     [Theory]
     [InlineData("Default", 0)]
@@ -182,6 +209,45 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_inclusion_a_dropped_session_left_open_is_ended_on_the_next_connection()
+    {
+        await ControlAsync("begin_inclusion", strategy: "Default");
+        _ws.IsConnected = false;
+        await _ws.RaiseDisconnectedAsync("closed");
+
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        var loop = _bridge.RunAdapterLoopAsync(stopping.Token);
+        await _gateway.WaitUntilAsync(() => _ws.ControlActions.Count >= 2, _cts.Token);
+        await stopping.CancelAsync();
+        await loop;
+
+        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion");
+    }
+
+    [Fact]
+    public async Task A_begin_during_a_reconnect_is_refused_so_the_clean_up_cannot_end_the_new_inclusion()
+    {
+        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
+        _ws.IsConnected = false;
+        await _ws.RaiseDisconnectedAsync("closed");
+        AdapterCommandResponse? early = null;
+        _ws.OnStartListening = async () => early = await HandleAsync(
+            new ZwaveControlCommand(InstanceId, Guid.NewGuid(), "begin_inclusion", null, "Default", FlowId: "flow-2"));
+
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        var loop = _bridge.RunAdapterLoopAsync(stopping.Token);
+        await _gateway.WaitUntilAsync(() => _gateway.Healths().Any(health => health.Status == AdapterStatus.Online), _cts.Token);
+        var next = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
+        await stopping.CancelAsync();
+        await loop;
+
+        early!.ErrorCode.Should().Be(ZwaveErrorCodes.ZwaveJsServerNotReady);
+        next.Success.Should().BeTrue();
+        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion", "begin_inclusion");
+        (await StatusAsync("flow-2")).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
+    }
+
+    [Fact]
     public async Task Stopping_inclusion_returns_the_status_to_idle()
     {
         await ControlAsync("begin_inclusion", strategy: "Default");
@@ -266,19 +332,84 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         (await StatusAsync()).Phase.Should().Be(ZwaveInclusionPhases.Idle);
     }
 
-    [Fact]
-    public async Task A_waiting_inclusion_whose_flow_stopped_polling_is_taken_over_by_a_new_flow()
+    [Theory]
+    [InlineData(29_999, false)]
+    [InlineData(30_000, true)]
+    public async Task An_inclusion_nobody_polls_ends_on_the_controller_after_thirty_seconds(int silentMs, bool ended)
     {
         await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
 
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
+        _time.Advance(TimeSpan.FromMilliseconds(silentMs));
 
-        response.Success.Should().BeTrue();
-        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion", "begin_inclusion");
-        (await ControlAsync("stop_inclusion", flowId: "flow-1")).Success.Should().BeFalse();
-        (await ControlAsync("stop_inclusion", flowId: "flow-2")).Success.Should().BeTrue();
+        if (!ended)
+        {
+            (await StatusAsync("flow-1")).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
+            _ws.ControlActions.Should().Equal("begin_inclusion");
+            return;
+        }
+        await PhaseAsync(ZwaveInclusionPhases.Failed);
+        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion");
+        (await StatusAsync("flow-1")).Message.Should().Contain("stopped waiting");
+        (await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2")).Success.Should().BeTrue();
     }
+
+    [Theory]
+    [InlineData("throws")]
+    [InlineData("fails")]
+    public async Task A_controller_that_could_not_be_stopped_is_stopped_again(string stop)
+    {
+        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
+        _ws.StopInclusionResponder = stop switch
+        {
+            "throws" => () => throw new TimeoutException("zwave-js did not answer"),
+            _ => () => Task.FromResult(new ZwaveJsResultEnvelope("m", false, null, "socket_closed", "closed")),
+        };
+
+        (await ControlAsync("stop_inclusion", flowId: "flow-1")).Success.Should().BeFalse();
+        (await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2")).ErrorCode.Should().Be(ZwaveErrorCodes.InclusionAlreadyRunning);
+        _ws.StopInclusionResponder = null;
+        _time.Advance(TimeSpan.FromSeconds(30));
+
+        await PhaseAsync(ZwaveInclusionPhases.Failed);
+        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion", "stop_inclusion");
+    }
+
+    [Fact]
+    public async Task A_begin_that_was_never_answered_is_stopped_on_the_controller()
+    {
+        _ws.BeginInclusionResponder = _ => throw new ZwaveJsProtocolException("no answer", ZwaveErrorCodes.CommandTimedOut);
+
+        (await ControlAsync("begin_inclusion", strategy: "Default")).ErrorCode.Should().Be(ZwaveErrorCodes.CommandTimedOut);
+
+        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion");
+    }
+
+    [Theory]
+    [InlineData(ZwaveInclusionPhases.WaitingForDevice, new string[0])]
+    [InlineData(ZwaveInclusionPhases.GrantSecurityClasses, new[] { "controller.grant_security_classes" })]
+    [InlineData(ZwaveInclusionPhases.ValidateDsk, new[] { "controller.validate_dsk_and_enter_pin" })]
+    public async Task Stopping_the_adapter_ends_an_open_inclusion_before_the_connection_closes(string phase, string[] refusals)
+    {
+        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
+        await DriveToAsync(phase);
+        string[]? sentBeforeDisconnect = null;
+        _ws.OnDisconnect = () => sentBeforeDisconnect ??= [.. _ws.ControlActions];
+
+        await StopBridgeAsync();
+
+        sentBeforeDisconnect.Should().Equal("begin_inclusion", "stop_inclusion");
+        _ws.SentCommands.Select(sent => sent.Command).Should().Equal(refusals);
+    }
+
+    [Fact]
+    public async Task Stopping_the_adapter_without_an_inclusion_sends_the_controller_nothing()
+    {
+        await StopBridgeAsync();
+
+        _ws.ControlActions.Should().BeEmpty();
+    }
+
+    private Task StopBridgeAsync() => _bridge.StopAsync(CancellationToken.None);
 
     [Fact]
     public async Task A_flow_that_keeps_polling_keeps_its_inclusion()
@@ -286,7 +417,7 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
         for (var i = 0; i < 10; i++)
         {
-            _time.Advance(TimeSpan.FromSeconds(20));
+            _time.Advance(TimeSpan.FromSeconds(29));
             (await StatusAsync("flow-1")).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
         }
 
@@ -299,7 +430,7 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
     [Theory]
     [InlineData(ZwaveInclusionPhases.GrantSecurityClasses)]
     [InlineData(ZwaveInclusionPhases.ValidateDsk)]
-    public async Task A_bootstrap_waiting_for_an_answer_is_never_taken_over(string phase)
+    public async Task A_bootstrap_waiting_for_an_answer_is_left_to_zwave_js(string phase)
     {
         await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
         await DriveToAsync(phase);
@@ -309,6 +440,7 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
 
         response.ErrorCode.Should().Be(ZwaveErrorCodes.InclusionAlreadyRunning);
         (await StatusAsync()).Phase.Should().Be(phase);
+        _ws.ControlActions.Should().Equal("begin_inclusion");
     }
 
     [Fact]
@@ -369,18 +501,15 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         }
         (await StatusAsync()).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
 
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        response.ErrorCode.Should().Be(ZwaveErrorCodes.InclusionAlreadyRunning);
+        _time.Advance(TimeSpan.FromSeconds(29));
+        (await StatusAsync()).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
         _ws.ControlActions.Should().Equal("begin_inclusion");
     }
 
     [Fact]
-    public async Task A_flow_whose_inclusion_was_taken_over_can_neither_read_nor_answer_it()
+    public async Task A_flow_can_neither_read_nor_answer_the_inclusion_of_another_flow()
     {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-        (await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2")).Success.Should().BeTrue();
+        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
         await DriveToAsync(ZwaveInclusionPhases.GrantSecurityClasses);
 
         (await ControlAsync("inclusion_status", flowId: "flow-1")).Success.Should().BeFalse();
@@ -400,213 +529,26 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
         _time.Advance(TimeSpan.FromSeconds(20));
         await ControlAsync("inclusion_status", flowId: poller);
-        _time.Advance(TimeSpan.FromSeconds(15));
+        _time.Advance(TimeSpan.FromSeconds(10));
 
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-3");
-
-        response.Success.Should().BeTrue("a poll from another flow or from no flow says nothing about the owner");
-        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion", "begin_inclusion");
-    }
-
-    [Theory]
-    [InlineData(29_999, false)]
-    [InlineData(30_000, true)]
-    [InlineData(30_001, true)]
-    public async Task The_lease_runs_out_after_thirty_seconds_without_an_owner_poll(int silentMs, bool takenOver)
-    {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMilliseconds(silentMs));
-
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        response.Success.Should().Be(takenOver);
-    }
-
-    [Theory]
-    [InlineData("throws")]
-    [InlineData("fails")]
-    public async Task A_takeover_whose_stop_does_not_reach_the_controller_leaves_the_old_inclusion_in_place(string stop)
-    {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-        _ws.StopInclusionResponder = stop switch
-        {
-            "throws" => () => throw new TimeoutException("zwave-js did not answer"),
-            _ => () => Task.FromResult(new ZwaveJsResultEnvelope("m", false, null, "socket_closed", "closed")),
-        };
-
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        response.ErrorCode.Should().Be(ZwaveErrorCodes.InclusionAlreadyRunning);
+        await PhaseAsync(ZwaveInclusionPhases.Failed);
         _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion");
-        (await StatusAsync("flow-1")).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
     }
 
     [Fact]
-    public async Task A_takeover_finds_the_controller_idle_when_it_has_nothing_to_stop()
+    public async Task A_device_that_joins_while_its_silent_inclusion_is_ended_keeps_its_bootstrap()
     {
         await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-        _ws.StopInclusionResponder = () => Task.FromResult(ControllerAnswer(false));
-
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        response.Success.Should().BeTrue("zwave-js answers false to a stop when it is not including, so the controller is idle");
-        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion", "begin_inclusion");
-        (await ControlAsync("inclusion_status", flowId: "flow-1")).Success.Should().BeFalse();
-        (await StatusAsync("flow-2")).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
-    }
-
-    [Fact]
-    public async Task A_takeover_the_controller_refuses_to_begin_leaves_the_old_inclusion_in_place()
-    {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-        _ws.StopInclusionResponder = () => Task.FromResult(ControllerAnswer(false));
-        _ws.BeginInclusionResponder = _ => Task.FromResult(ControllerAnswer(false));
-
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        response.ErrorCode.Should().Be(ZwaveErrorCodes.InclusionAlreadyRunning);
-        (await StatusAsync("flow-1")).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
-        (await ControlAsync("stop_inclusion", flowId: "flow-2")).Success.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task A_takeover_is_refused_when_another_inclusion_started_while_it_was_stopping()
-    {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
         _ws.StopInclusionResponder = async () =>
-        {
-            _ws.StopInclusionResponder = null;
-            await _ws.RaiseInclusionProgressAsync(new ZwaveJsInclusionEvent("node added", NodeId: 6));
-            await _bridge.HandleCommandAsync(Control("begin_inclusion", strategy: "Default", flowId: "flow-3"), _cts.Token);
-            return ControllerAnswer(true);
-        };
-
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        response.ErrorCode.Should().Be(ZwaveErrorCodes.InclusionAlreadyRunning);
-        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion", "begin_inclusion");
-        (await StatusAsync("flow-3")).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
-        (await ControlAsync("inclusion_status", flowId: "flow-2")).Success.Should().BeFalse();
-    }
-
-    [Theory]
-    [InlineData("node added")]
-    [InlineData("inclusion failed")]
-    public async Task A_takeover_keeps_its_claim_when_the_old_bootstrap_finishes_while_it_begins(string outcome)
-    {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-        _ws.StopInclusionResponder = () => Task.FromResult(ControllerAnswer(false));
-        _ws.BeginInclusionResponder = async _ =>
-        {
-            await _ws.RaiseInclusionProgressAsync(new ZwaveJsInclusionEvent(outcome, NodeId: 6));
-            return ControllerAnswer(true);
-        };
-
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        response.Success.Should().BeTrue();
-        (await StatusAsync("flow-2")).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice,
-            "the controller is including for the new flow, so the adapter must track it");
-        (await ControlAsync("stop_inclusion", flowId: "flow-1")).Success.Should().BeFalse();
-    }
-
-    [Theory]
-    [InlineData("flow-2")]
-    [InlineData(null)]
-    public async Task A_stop_that_lands_while_a_takeover_begins_leaves_the_adapter_idle(string? stopper)
-    {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-        _ws.StopInclusionResponder = () => Task.FromResult(ControllerAnswer(false));
-        _ws.BeginInclusionResponder = async _ =>
-        {
-            await _bridge.HandleCommandAsync(Control("stop_inclusion", flowId: stopper), _cts.Token);
-            return ControllerAnswer(true);
-        };
-
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        response.Success.Should().BeTrue();
-        (await StatusAsync()).Phase.Should().Be(ZwaveInclusionPhases.Idle, "the stop already ended the new inclusion");
-    }
-
-    [Fact]
-    public async Task A_session_drop_while_a_takeover_begins_keeps_the_failed_status()
-    {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-        _ws.StopInclusionResponder = () => Task.FromResult(ControllerAnswer(false));
-        _ws.BeginInclusionResponder = async _ =>
-        {
-            await _ws.RaiseDisconnectedAsync("closed");
-            return ControllerAnswer(true);
-        };
-
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        (await StatusAsync()).Phase.Should().Be(ZwaveInclusionPhases.Failed);
-    }
-
-    [Fact]
-    public async Task A_declined_takeover_keeps_a_bootstrap_request_that_arrived_while_it_began()
-    {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-        _ws.StopInclusionResponder = () => Task.FromResult(ControllerAnswer(false));
-        _ws.BeginInclusionResponder = async _ =>
         {
             await DriveToAsync(ZwaveInclusionPhases.GrantSecurityClasses);
             return ControllerAnswer(false);
         };
 
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
+        _time.Advance(TimeSpan.FromSeconds(30));
+        await PhaseAsync(ZwaveInclusionPhases.GrantSecurityClasses);
 
-        response.ErrorCode.Should().Be(ZwaveErrorCodes.InclusionAlreadyRunning);
-        (await StatusAsync("flow-1")).Phase.Should().Be(ZwaveInclusionPhases.GrantSecurityClasses);
         (await ControlAsync("grant_security_classes", securityClasses: [1], flowId: "flow-1")).Success.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task A_takeover_leaves_a_bootstrap_request_that_arrived_while_it_was_stopping()
-    {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-        _ws.StopInclusionResponder = async () =>
-        {
-            await DriveToAsync(ZwaveInclusionPhases.GrantSecurityClasses);
-            return ControllerAnswer(false);
-        };
-
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        response.ErrorCode.Should().Be(ZwaveErrorCodes.InclusionAlreadyRunning);
-        _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion");
-        (await StatusAsync("flow-1")).Phase.Should().Be(ZwaveInclusionPhases.GrantSecurityClasses);
-    }
-
-    [Theory]
-    [InlineData("throws")]
-    [InlineData("fails")]
-    public async Task A_takeover_begin_that_errors_reports_the_error_and_keeps_the_old_inclusion(string failure)
-    {
-        await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-        _ws.StopInclusionResponder = () => Task.FromResult(ControllerAnswer(false));
-        _ws.BeginInclusionResponder = failure == "throws"
-            ? _ => throw new InvalidOperationException("socket closed mid-begin")
-            : _ => Task.FromResult(new ZwaveJsResultEnvelope("m", false, null, "zwave_error_201", "controller jammed"));
-
-        var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
-
-        response.Success.Should().BeFalse();
-        response.ErrorCode.Should().NotBe(ZwaveErrorCodes.InclusionAlreadyRunning);
-        response.ErrorMessage.Should().Contain(failure == "throws" ? "socket closed mid-begin" : "controller jammed");
-        (await StatusAsync("flow-1")).Phase.Should().Be(ZwaveInclusionPhases.WaitingForDevice);
     }
 
     private static ZwaveJsResultEnvelope ControllerAnswer(bool success) =>
@@ -635,6 +577,12 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         _ => Task.CompletedTask,
     };
 
+    private async Task PhaseAsync(string phase)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while ((await StatusAsync()).Phase != phase) deadline.Token.ThrowIfCancellationRequested();
+    }
+
     private async Task<ZwaveInclusionStatus> StatusAsync(string? flowId = null)
     {
         var response = await ControlAsync("inclusion_status", flowId: flowId);
@@ -653,12 +601,5 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         var payload = JsonSerializer.Serialize(new ZwaveControlCommand(
             InstanceId, correlationId, action, null, strategy, securityClasses, ClientSideAuth: null, Pin: pin, FlowId: flowId));
         return new AdapterCommand(SessionBridge.ControlCommandKind, correlationId, payload);
-    }
-
-    private sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
-    {
-        private DateTimeOffset _now = start;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Advance(TimeSpan by) => _now += by;
     }
 }

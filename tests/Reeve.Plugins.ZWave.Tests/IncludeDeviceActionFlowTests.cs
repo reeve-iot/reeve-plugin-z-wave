@@ -14,7 +14,7 @@ namespace Reeve.Plugins.ZWave.Tests;
 public sealed class IncludeDeviceActionFlowTests
 {
     private readonly List<ZwaveControlCommand> _awaited = [];
-    private readonly List<ZwaveControlCommand> _sent = [];
+    private readonly List<ZwaveControlCommand> _stops = [];
     private readonly List<ZwaveControlCommand> _polls = [];
     private ZwaveInclusionStatus _status = Status(ZwaveInclusionPhases.Idle);
     private Func<ZwaveControlCommand, AdapterCommandResponse?> _refuse = _ => null;
@@ -30,12 +30,6 @@ public sealed class IncludeDeviceActionFlowTests
         var sender = Substitute.For<IWorkloadCommandSender>();
         sender.SendAdapterCommandAndAwaitAsync(Arg.Any<string>(), Arg.Any<AdapterCommand>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
             .Returns(call => Respond(call.ArgAt<AdapterCommand>(1)));
-        sender.SendAdapterCommandAsync(Arg.Any<string>(), Arg.Any<AdapterCommand>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                _sent.Add(Read(call.ArgAt<AdapterCommand>(1)));
-                return new ValueTask<WorkloadCommandDispatch>(new WorkloadCommandDispatch(WorkloadCommandDispatchOutcome.Delivered, 1, 1, 0));
-            });
 
         _host = Substitute.For<IPluginHostServices>();
         _host.AuditSink.Returns(_audit);
@@ -108,13 +102,23 @@ public sealed class IncludeDeviceActionFlowTests
     }
 
     [Fact]
-    public async Task An_adapter_without_a_session_on_this_server_is_reported_not_waited_for()
+    public async Task The_PIN_is_asked_for_as_a_sensitive_answer()
+    {
+        _status = Status(ZwaveInclusionPhases.ValidateDsk) with { Dsk = "-11111-22222" };
+
+        var step = (await SubmitAsync("include-wait", new())).Should().BeOfType<ConfigFlowResult.NextStep>().Subject.Step;
+
+        step.Fields!.Single().Should().Match<PluginConfigField>(field => field.Sensitive && field.Type == PluginConfigFieldType.Password);
+    }
+
+    [Fact]
+    public async Task An_adapter_without_a_session_is_reported_not_waited_for()
     {
         _outcome = WorkloadCommandAwaitOutcome.NoSession;
 
         var result = await SubmitAsync(_flow.StartStep.Id, new() { ["Strategy"] = "Insecure" });
 
-        result.Should().BeOfType<ConfigFlowResult.Error>().Which.Message.Should().Contain("another server replica");
+        result.Should().BeOfType<ConfigFlowResult.Error>().Which.Message.Should().Contain("no session with Reeve");
     }
 
     [Fact]
@@ -122,7 +126,7 @@ public sealed class IncludeDeviceActionFlowTests
     {
         await _flow.OnFlowEndedAsync("flow-1", ConfigFlowEndReason.Aborted, CancellationToken.None);
 
-        _sent.Should().ContainSingle().Which.Should().Match<ZwaveControlCommand>(c => c.Action == "stop_inclusion" && c.FlowId == "flow-1");
+        _stops.Should().ContainSingle().Which.Should().Match<ZwaveControlCommand>(c => c.Action == "stop_inclusion" && c.FlowId == "flow-1");
     }
 
     [Fact]
@@ -195,7 +199,7 @@ public sealed class IncludeDeviceActionFlowTests
         var result = await SubmitAsync(stepId, answers);
 
         result.Should().BeOfType<ConfigFlowResult.Error>();
-        _sent.Should().ContainSingle().Which.Should().Match<ZwaveControlCommand>(c => c.Action == "stop_inclusion" && c.FlowId == "flow-1");
+        _stops.Should().ContainSingle().Which.Should().Match<ZwaveControlCommand>(c => c.Action == "stop_inclusion" && c.FlowId == "flow-1");
     }
 
     [Fact]
@@ -204,7 +208,7 @@ public sealed class IncludeDeviceActionFlowTests
         var result = await SubmitAsync("include-pin", new() { ["Pin"] = "12" });
 
         result.Should().BeOfType<ConfigFlowResult.Retry>();
-        _sent.Should().BeEmpty();
+        _stops.Should().BeEmpty();
     }
 
     [Fact]
@@ -233,7 +237,7 @@ public sealed class IncludeDeviceActionFlowTests
     private Task<WorkloadCommandAwaitResult> Respond(AdapterCommand command)
     {
         var control = Read(command);
-        _awaited.Add(control);
+        (control.Action == "stop_inclusion" ? _stops : _awaited).Add(control);
         if (_outcome != WorkloadCommandAwaitOutcome.Completed)
         {
             return Task.FromResult(new WorkloadCommandAwaitResult(_outcome, null));

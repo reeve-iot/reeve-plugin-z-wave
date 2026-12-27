@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+    <NoWarn>$(NoWarn);xUnit1051</NoWarn>
+    <ZwaveJsBundleSource>$(MSBuildThisFileDirectory)../../src/Reeve.Adapters.ZWave/</ZwaveJsBundleSource>
+    <ZwaveJsBundle>$(MSBuildThisFileDirectory)obj/zwave-js/</ZwaveJsBundle>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit.v3.mtp-off" Version="4.0.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="AwesomeAssertions" Version="9.6.0" />
+    <PackageReference Include="Reeve.Adapters.Protocol.MockGateway" Version="$(ReeveSdkVersion)" />
+    <PackageReference Include="Reeve.Contracts" Version="$(ReeveSdkVersion)" />
+    <PackageReference Include="Reeve.PluginAuthoring.TestKit" Version="$(ReeveTestKitVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Reeve.Adapters.ZWave\Reeve.Adapters.ZWave.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\Reeve.Plugins.ZWave\Reeve.Plugins.ZWave.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="AdapterAssembly" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../src/Reeve.Adapters.ZWave/bin/$(Configuration)/$(TargetFramework)/Reeve.Adapters.ZWave.dll'))" />
+    <AssemblyMetadata Include="PluginAssembly" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../src/Reeve.Plugins.ZWave/bin/$(Configuration)/$(TargetFramework)/Reeve.Plugins.ZWave.dll'))" />
+    <AssemblyMetadata Include="ZwaveJsBundle" Value="$(ZwaveJsBundle)" />
+    <AssemblyMetadata Include="SimulatedNetwork" Value="$(MSBuildThisFileDirectory)Simulator/network.cjs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\ChangeSignal.cs" LinkBase="Shared" />
+    <Compile Include="..\Shared\GatewayFrameSignal.cs" LinkBase="Shared" />
+  </ItemGroup>
+
+  <Target Name="InstallZwaveJsBundle" BeforeTargets="Build"
+          Inputs="$(ZwaveJsBundleSource)package.json;$(ZwaveJsBundleSource)package-lock.json" Outputs="$(ZwaveJsBundle)installed">
+    <Copy SourceFiles="$(ZwaveJsBundleSource)package.json;$(ZwaveJsBundleSource)package-lock.json" DestinationFolder="$(ZwaveJsBundle)" />
+    <Exec Command="npm ci --omit=dev --no-audit --no-fund" WorkingDirectory="$(ZwaveJsBundle)" />
+    <Touch Files="$(ZwaveJsBundle)installed" AlwaysCreate="true" />
+  </Target>
+
+</Project>

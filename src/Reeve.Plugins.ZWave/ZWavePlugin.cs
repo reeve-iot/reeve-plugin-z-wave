@@ -14,6 +14,8 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 {
     public const string AdapterWorkloadId = "zwave-adapter";
 
+    internal static readonly TimeSpan AdapterReplyTimeout = TimeSpan.FromSeconds(20);
+
     private readonly Guid _instanceId;
     private readonly string _adapterInstanceId;
     private readonly IPluginHostServices _hostServices;
@@ -23,11 +25,13 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
     private readonly ConcurrentDictionary<string, TypedDiscoveredDevice> _deviceRegistry = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, ZwaveDiscoveryEnvelope> _knownNodes = new();
+    private readonly ConcurrentDictionary<int, byte> _deadNodes = new();
+    private readonly object _discoveryGate = new();
     private readonly ConcurrentDictionary<int, PendingRedescribe> _pendingRedescribes = new();
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, object?>> _reportedState = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(int NodeId, int CommandClass), byte> _unmappedCommandClassesWarned = new();
 
-    private volatile bool _adapterOnline;
+    private volatile ControllerReport? _controller;
 
     public ZWavePlugin(Guid instanceId, IReadOnlyDictionary<string, string> config, IPluginHostServices hostServices)
     {
@@ -52,11 +56,13 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
     public string AdapterInstanceId => _adapterInstanceId;
 
-    public bool AdapterOnline => _adapterOnline;
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        StartWatchingSession();
+        return Task.CompletedTask;
+    }
 
-    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken cancellationToken) => StopWatchingSessionAsync();
 
     public Task TriggerResyncAsync(CancellationToken cancellationToken)
     {
@@ -103,9 +109,9 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
         if (!_deviceRegistry.TryGetValue(deviceSourceId, out var discovered))
         {
-            throw new KeyNotFoundException(
-                $"No Z-Wave discovery record for '{deviceSourceId}'; the device's vendor keys are unknown, " +
-                "so the canonical command cannot be translated to a set-value payload.");
+            throw new KeyNotFoundException(_deadNodes.ContainsKey(nodeId)
+                ? $"Z-Wave node {nodeId} is dead: it has not answered since zwave-js started. The command was not sent."
+                : $"Z-Wave node {nodeId} is not ready: the adapter has not described it yet. The command was not sent.");
         }
 
         var wirePayload = ZWaveCommandTranslator.Translate(command, discovered);
@@ -139,14 +145,20 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
             CorrelationId: envelope.CorrelationId == Guid.Empty ? Guid.NewGuid() : envelope.CorrelationId,
             PayloadJson: JsonSerializer.Serialize(envelope, ZWavePluginJson.Default.ZwaveCommandEnvelope));
 
-        var dispatch = await _commandSender.SendAdapterCommandAsync(AdapterWorkloadId, command, cancellationToken);
-        _adapterOnline = dispatch.Delivered > 0;
+        var result = await _commandSender.SendAdapterCommandAndAwaitAsync(AdapterWorkloadId, command, AdapterReplyTimeout, cancellationToken);
+        RecordSession(result.Outcome);
 
-        if (dispatch.Delivered == 0)
+        if (result.Outcome == WorkloadCommandAwaitOutcome.Timeout || result.Response is { ErrorCode: ZwaveErrorCodes.CommandTimedOut })
         {
-            throw new InvalidOperationException(
-                $"Z-Wave set-value for node {envelope.NodeId} was not delivered to any online sidecar " +
-                $"(outcome={dispatch.Outcome}, matched={dispatch.Matched}, failed={dispatch.Failed}).");
+            throw new TimeoutException(result.Response is { } response ? DescribeRefusal(response) : DescribeAwaitOutcome(result.Outcome));
+        }
+        if (result.Outcome != WorkloadCommandAwaitOutcome.Completed || result.Response is null)
+        {
+            throw new InvalidOperationException(DescribeAwaitOutcome(result.Outcome));
+        }
+        if (!result.Response.Success)
+        {
+            throw new InvalidOperationException(DescribeRefusal(result.Response));
         }
     }
 
@@ -288,12 +300,11 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
             return new RedescribeResult.NotSupported("Z-Wave adapter is not ready.");
         }
 
-        _knownNodes[nodeId] = refreshed;
-        var typed = ClassifyNodeSnapshot(refreshed);
-        PruneReportedState(deviceSourceId, typed);
-        SeedReportedState(deviceSourceId, refreshed, typed);
-        _deviceRegistry[deviceSourceId] = typed;
-        return new RedescribeResult.Described([typed], [], []);
+        lock (_discoveryGate)
+        {
+            var newerFrame = _pendingRedescribes.TryGetValue(nodeId, out var pending) ? pending.Absorbed : null;
+            return new RedescribeResult.Described([newerFrame ?? ApplyDiscovery(refreshed)], [], []);
+        }
     }
 
     private TypedDiscoveredDevice? SettleRedescribe(int nodeId, PendingRedescribe pending, bool described)
@@ -356,17 +367,45 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
     public PluginHealthReport GetHealth()
     {
-        var (status, message) = _commandSender is null
-            ? (PluginHealthStatus.Degraded, "workloads.command facade not granted; cannot command the Z-Wave sidecar.")
-            : (PluginHealthStatus.Healthy, $"Z-Wave plugin ready; adapter={_adapterInstanceId}.");
+        if (_commandSender is null)
+        {
+            return new PluginHealthReport(PluginHealthStatus.Degraded,
+                "workloads.command facade not granted; cannot command the Z-Wave sidecar.", DateTimeOffset.UtcNow);
+        }
+
+        var (status, message) = (Session: _session, Controller: _controller) switch
+        {
+            { Session: WorkloadSessionOwnership.NoSession or WorkloadSessionOwnership.NoTarget } =>
+                (PluginHealthStatus.Unknown, "The Z-Wave adapter is not connected to Reeve, so the state of its controller is not known."),
+            { Session: WorkloadSessionOwnership.Remote } =>
+                (PluginHealthStatus.Unknown, "Another backend replica holds the session of the Z-Wave adapter and reports its controller."),
+            { Controller: null } => (PluginHealthStatus.Unknown, "Waiting for the Z-Wave adapter to report its controller."),
+            { Controller: { Ready: false } controller } => (PluginHealthStatus.Unhealthy, $"The Z-Wave controller is not available. {controller.Error}"),
+            _ => (PluginHealthStatus.Healthy, "The Z-Wave controller is connected."),
+        };
         return new PluginHealthReport(status, message, DateTimeOffset.UtcNow);
+    }
+
+    private sealed record ControllerReport(bool Ready, string? Error);
+
+    private async Task ProcessControllerReportAsync(ControllerReport report)
+    {
+        _controller = report;
+        _session = WorkloadSessionOwnership.Local;
+        if (report.Ready) return;
+
+        foreach (var sourceId in _deviceRegistry.Keys)
+        {
+            await _hostServices.DeviceEvents.DeviceAvailabilityChangedAsync(sourceId, online: false, CancellationToken.None);
+        }
     }
 
     public Task<IReadOnlyDictionary<string, object?>> CollectAsync(CancellationToken ct)
     {
         IReadOnlyDictionary<string, object?> data = new Dictionary<string, object?>
         {
-            ["adapterOnline"] = _adapterOnline,
+            ["adapterOnline"] = _session is WorkloadSessionOwnership.Local or WorkloadSessionOwnership.Remote,
+            ["controllerReady"] = _controller?.Ready,
             ["adapterInstanceId"] = _adapterInstanceId,
             ["knownNodeCount"] = _deviceRegistry.Count,
             ["commandFacadeGranted"] = _commandSender is not null
@@ -374,7 +413,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
         return Task.FromResult(data);
     }
 
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public async ValueTask DisposeAsync() => await StopWatchingSessionAsync();
 
     private async Task ProcessValueUpdateAsync(string payload)
     {
@@ -397,8 +436,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
             return;
         }
 
-        if (envelope.CommandClass is ZWaveCommandClassMapper.CommandClassIds.SwitchBinary or ZWaveCommandClassMapper.CommandClassIds.SwitchMultilevel
-            && !string.Equals(envelope.Property, "currentValue", StringComparison.Ordinal))
+        if (!ZWaveCommandClassMapper.CarriesState(envelope))
         {
             return;
         }
@@ -407,6 +445,8 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
         var mapped = ZWaveCommandClassMapper.TryMap(envelope, registered);
         if (mapped is null)
         {
+            if (registered is not (null or DiscoveredUnknownDevice)) return;
+
             _logger.Log(
                 _unmappedCommandClassesWarned.TryAdd((envelope.NodeId, envelope.CommandClass), 0) ? LogLevel.Warning : LogLevel.Debug,
                 "[ZWave:{InstanceId}] unmapped command class {CC} ({CCName}) for node {NodeId}, surfacing as RawValueChange",
@@ -421,6 +461,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
         var mergedState = _reportedState.GetOrAdd(sourceId, static _ => new ConcurrentDictionary<string, object?>(StringComparer.Ordinal));
         mergedState[mapped.FeatureKey] = mapped.Value;
+        if (mapped.FeatureKey == ZWaveCommandClassMapper.BatteryLevelKey) mergedState[ZWaveCommandClassMapper.BatteryLowKey] = false;
         var stateJson = JsonSerializer.Serialize(mergedState, ZWavePluginJson.Default.IDictionaryStringObject);
 
         if (_deviceRegistry.TryGetValue(sourceId, out var discovered))
@@ -456,15 +497,27 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
     private async Task ProcessDiscoveryAsync(ZwaveDiscoveryEnvelope envelope)
     {
-        var typed = ApplyDiscovery(envelope);
-        if (AbsorbedByRedescribe(envelope.NodeId, typed)) return;
+        TypedDiscoveredDevice typed;
+        lock (_discoveryGate)
+        {
+            typed = ApplyDiscovery(envelope);
+            if (AbsorbedByRedescribe(envelope.NodeId, typed)) return;
+        }
 
         await _hostServices.DeviceEvents.DeviceDiscoveredAsync(typed, CancellationToken.None);
+    }
+
+    private Task ProcessReachabilityAsync(int nodeId, bool reachable)
+    {
+        if (reachable) _deadNodes.TryRemove(nodeId, out _);
+        else _deadNodes[nodeId] = 0;
+        return _hostServices.DeviceEvents.DeviceAvailabilityChangedAsync(BuildSourceId(nodeId), reachable, CancellationToken.None);
     }
 
     private async Task ProcessNodeRemovedAsync(int nodeId)
     {
         _knownNodes.TryRemove(nodeId, out _);
+        _deadNodes.TryRemove(nodeId, out _);
         var sourceId = BuildSourceId(nodeId);
         _deviceRegistry.TryRemove(sourceId, out _);
         _reportedState.TryRemove(sourceId, out _);

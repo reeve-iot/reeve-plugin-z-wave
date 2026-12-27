@@ -6,13 +6,15 @@ using Reeve.Adapters.Protocol;
 using Reeve.Adapters.Protocol.Session;
 using Reeve.Adapters.Protocol.Session.Client;
 
-namespace Reeve.Adapters.ZWave.Tests;
+namespace Reeve.Adapters.ZWave.TestSupport;
 
 internal sealed class SessionTestGateway : IWorkloadClientTransportFactory
 {
     private readonly InMemoryTransport _transport;
 
-    public SessionTestGateway(int heartbeatSeconds = 30) => _transport = new InMemoryTransport(heartbeatSeconds);
+    public SessionTestGateway(int heartbeatSeconds = 30) => _transport = new InMemoryTransport(heartbeatSeconds, Changed.Raise);
+
+    public ChangeSignal Changed { get; } = new();
 
     public IWorkloadClientTransport Create() => _transport;
 
@@ -27,7 +29,13 @@ internal sealed class SessionTestGateway : IWorkloadClientTransportFactory
     public IReadOnlyList<SessionEnvelope> CommandResponses =>
         _transport.Received.Where(e => e.Type == SessionFrameType.CommandResponse).ToList();
 
-    public IReadOnlyList<DeviceStateMessage> States() =>
+    public IReadOnlyList<DeviceStateMessage> States() => [.. StateFrames().Where(IsValue)];
+
+    public IReadOnlyList<DeviceStateMessage> Statuses() => [.. StateFrames().Where(state => !IsValue(state))];
+
+    public static bool IsValue(DeviceStateMessage state) => state.Telemetry.ContainsKey("commandClass");
+
+    private IReadOnlyList<DeviceStateMessage> StateFrames() =>
         DataFrames.Where(e => KindOf(e) == "state")
             .Select(e => SessionProtocol.TryReadPayload<DeviceStateMessage>(e).Payload)
             .Where(p => p is not null).Select(p => p!).ToList();
@@ -67,33 +75,20 @@ internal sealed class SessionTestGateway : IWorkloadClientTransportFactory
     }
 
     public Task WaitUntilAsync(Func<bool> condition, CancellationToken ct = default) =>
-        WaitForAsync(condition, TimeSpan.FromSeconds(10), ct);
-
-    public Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout, CancellationToken ct) =>
-        WaitForAsync(condition, timeout, ct);
-
-    public static async Task WaitForAsync(Func<bool> condition, TimeSpan timeout, CancellationToken ct)
-    {
-        var deadline = DateTimeOffset.UtcNow + timeout;
-        while (!condition())
-        {
-            if (DateTimeOffset.UtcNow > deadline)
-            {
-                throw new TimeoutException("Condition not met within the timeout.");
-            }
-
-            ct.ThrowIfCancellationRequested();
-            await Task.Delay(10, ct);
-        }
-    }
+        Changed.UntilAsync(condition, "the expected session traffic", cancellationToken: ct);
 
     private sealed class InMemoryTransport : IWorkloadClientTransport
     {
         private readonly int _heartbeatSeconds;
+        private readonly Action _changed;
         private readonly ConcurrentQueue<SessionEnvelope> _received = new();
         private readonly Channel<byte[]> _toClient = Channel.CreateUnbounded<byte[]>();
 
-        public InMemoryTransport(int heartbeatSeconds) => _heartbeatSeconds = heartbeatSeconds;
+        public InMemoryTransport(int heartbeatSeconds, Action changed)
+        {
+            _heartbeatSeconds = heartbeatSeconds;
+            _changed = changed;
+        }
 
         public IReadOnlyList<SessionEnvelope> Received => _received.ToArray();
 
@@ -112,6 +107,7 @@ internal sealed class SessionTestGateway : IWorkloadClientTransportFactory
                 else if (env.Type != SessionFrameType.Heartbeat && env.Type != SessionFrameType.Ack)
                 {
                     _received.Enqueue(env);
+                    _changed();
                 }
             }
 
@@ -138,4 +134,9 @@ internal sealed class SessionTestGateway : IWorkloadClientTransportFactory
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
+}
+
+internal static class SnapshotValues
+{
+    public static IReadOnlyList<DeviceStateMessage> Values(this SnapshotPayload snapshot) => [.. snapshot.States.Where(SessionTestGateway.IsValue)];
 }

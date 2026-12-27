@@ -12,6 +12,8 @@ public interface IZwaveJsHealthSource
     string? LastError { get; }
 
     long RestartCount { get; }
+
+    event Action? Changed;
 }
 
 public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSource
@@ -55,11 +57,16 @@ public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSo
 
     public long RestartCount => Interlocked.Read(ref _restartCount);
 
-    public event Action? Ready;
+    public event Action? Changed;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
         if (_loop is not null) return Task.CompletedTask;
+        if (_options.NetworkKeyError is { } networkKeyError)
+        {
+            _lastError = networkKeyError;
+            return Task.CompletedTask;
+        }
 
         _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _loop = Task.Run(() => RunAsync(_cts.Token));
@@ -105,8 +112,9 @@ public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSo
                     _logger.LogWarning("zwave-js-server did not begin listening on port {Port} within {Timeout}s",
                         _options.ZwaveJsServerPort, _options.Supervisor.SubprocessReadyTimeoutSeconds);
                     _isHealthy = false;
-                    _lastError = "subprocess_did_not_become_ready";
+                    _lastError = await DescribeFailedStartAsync(_current, ct);
                     RecordCrash();
+                    Changed?.Invoke();
                     await DisposeCurrentAsync(ct);
                 }
                 else
@@ -114,16 +122,17 @@ public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSo
                     var readyAt = _time.GetUtcNow();
                     _isHealthy = true;
                     _lastError = null;
-                    Ready?.Invoke();
+                    Changed?.Invoke();
                     var exit = await _current.ExitedTask.WaitAsync(ct);
                     _isHealthy = false;
-                    _lastError = $"subprocess_exited_code_{exit}";
+                    _lastError = DescribeExit(_current, exit);
                     _logger.LogWarning("zwave-js-server subprocess exited code={Exit}", exit);
                     if (_time.GetUtcNow() - readyAt > CrashLoopWindow)
                     {
                         attempt = 0;
                     }
                     RecordCrash();
+                    Changed?.Invoke();
                     await DisposeCurrentAsync(ct);
                 }
             }
@@ -137,6 +146,7 @@ public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSo
                 _lastError = ex.Message;
                 _logger.LogError(ex, "zwave-js-server subprocess crashed");
                 RecordCrash();
+                Changed?.Invoke();
                 await DisposeCurrentAsync(ct);
             }
 
@@ -151,6 +161,14 @@ public sealed class ZwaveJsServerSupervisor : IAsyncDisposable, IZwaveJsHealthSo
             catch (OperationCanceledException) { break; }
         }
     }
+
+    private async Task<string> DescribeFailedStartAsync(IZwaveJsServerProcess process, CancellationToken ct) =>
+        process.IsRunning
+            ? $"zwave-js-server did not start listening within {_options.Supervisor.SubprocessReadyTimeoutSeconds:0.#} s."
+            : DescribeExit(process, await process.ExitedTask.WaitAsync(ct));
+
+    private static string DescribeExit(IZwaveJsServerProcess process, int exitCode) =>
+        process.FailureCause ?? $"zwave-js-server exited with code {exitCode}. Its output is in the adapter log.";
 
     private void RecordCrash()
     {

@@ -101,6 +101,17 @@ public static class ZWaveDiscoveryMetadataKeys
 public static class ZWaveStateTelemetryKeys
 {
     public const string NodeRemoved = "nodeRemoved";
+
+    public const string NodeReachable = "nodeReachable";
+
+    public const string ControllerReady = "controllerReady";
+
+    public const string ControllerError = "controllerError";
+}
+
+public static class ZWaveStateExternalIds
+{
+    public static string ControllerOf(string adapterInstanceId) => $"{adapterInstanceId}:controller";
 }
 
 public static class ZwaveCommandKinds
@@ -119,6 +130,8 @@ public static class ZwaveErrorCodes
     public const string InvalidStrategy = "invalid_strategy";
     public const string InclusionPhaseMismatch = "inclusion_phase_mismatch";
     public const string InclusionAlreadyRunning = "inclusion_already_running";
+    public const string SetValueFailed = "set_value_failed";
+    public const string CommandTimedOut = "command_timed_out";
 }
 
 public enum ZwaveInclusionStrategy
@@ -135,10 +148,6 @@ public static class ZWaveForwardedCommandClasses
         FrozenSet.ToFrozenSet([0x25, 0x26, 0x30, 0x31, 0x32, 0x33, 0x40, 0x43, 0x5B, 0x62, 0x71, 0x80]);
 }
 
-/// <summary>
-/// Command classes whose values are secrets: User Code (0x63) holds a lock's user codes and admin code, and User
-/// Credential (0x83) its PINs and credentials. Their values never leave the adapter and never reach device state.
-/// </summary>
 public static class ZWaveSecretCommandClasses
 {
     public static IReadOnlySet<int> Ids { get; } = FrozenSet.ToFrozenSet([0x63, 0x83]);

@@ -44,7 +44,13 @@ public static class ZWaveCommandTranslator
                 break;
 
             default:
-                break;
+                throw new InvalidOperationException(
+                    $"The Z-Wave plugin cannot control this device as a {command.DeviceType}. It controls switches, door locks and thermostats.");
+        }
+
+        if (wire.Count == 0)
+        {
+            throw new InvalidOperationException("The command names no capability that the Z-Wave device can set.");
         }
 
         return wire;
@@ -81,7 +87,7 @@ public static class ZWaveCommandTranslator
     }
 
     private static double ToDeviceTemperature(DiscoveredNumericFeature feature, double celsius) =>
-        ZWaveCommandClassMapper.IsFahrenheit(feature)
+        ZWaveCommandClassMapper.IsFahrenheit(feature.Unit)
             ? Math.Round(UnitConverters.CelsiusToFahrenheit(celsius), 1)
             : celsius;
 

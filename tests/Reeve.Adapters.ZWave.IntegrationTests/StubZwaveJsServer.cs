@@ -28,6 +28,8 @@ public sealed class StubZwaveJsServer : IAsyncDisposable
 
     public bool SimulateServerDown { get; set; }
 
+    public bool AnswersStartListening { get; init; } = true;
+
     public StubZwaveJsServer()
     {
         Port = GetFreePort();
@@ -199,6 +201,9 @@ public sealed class StubZwaveJsServer : IAsyncDisposable
             case "set_api_schema":
                 result = SuccessResult(messageId, new JsonObject());
                 break;
+
+            case "start_listening" when !AnswersStartListening:
+                return;
 
             case "start_listening":
                 result = SuccessResult(messageId, new JsonObject
