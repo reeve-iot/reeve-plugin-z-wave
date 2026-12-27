@@ -268,7 +268,7 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
             var success = obj["success"]?.GetValue<bool>() ?? false;
             var resultNode = obj["result"];
             var errorCode = obj["errorCode"]?.GetValue<string>();
-            var message = obj["message"]?.GetValue<string>();
+            var message = (obj["message"] ?? obj["zwaveErrorMessage"])?.GetValue<string>();
             if (_pending.TryGetValue(messageId, out var tcs))
             {
                 tcs.TrySetResult(new ZwaveJsResultEnvelope(messageId, success, resultNode, errorCode, message));

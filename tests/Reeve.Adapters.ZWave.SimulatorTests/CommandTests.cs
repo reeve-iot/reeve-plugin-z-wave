@@ -94,7 +94,7 @@ public sealed class CommandTests(ZWaveSimulation simulation)
         await simulation.Network.SetPoweredAsync(20, false);
         var command = () => SendAsync(20, DeviceType.Switch, DeviceCommandValue.Toggle("switch.channels[1].isOn", true));
 
-        await command.Should().ThrowAsync<InvalidOperationException>();
+        await command.Should().ThrowAsync<InvalidOperationException>().WithMessage("The node did not acknowledge the command*");
         await simulation.AvailabilityAsync(20, online: false);
 
         await simulation.Network.SetPoweredAsync(20, true);
