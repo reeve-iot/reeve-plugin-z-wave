@@ -4,7 +4,7 @@ All notable changes to this project are recorded here, following
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The plugin and the adapter image are released together
 under one `vX.Y.Z` tag.
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-12-27
 
 First release, built against the Reeve 1.16.0 SDK. It needs a Reeve host that provides SDK 1.16.0 or a later 1.x, and
 its release is signed with the Reeve publisher's ML-DSA-65 key.
