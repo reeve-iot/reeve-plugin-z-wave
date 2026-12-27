@@ -39,6 +39,8 @@ public sealed class ReeveHost : IWorkloadCommandSender, IAsyncDisposable
 
     public IReadOnlyList<AdapterCommandResponse> Responses => _responses.ToArray();
 
+    public Guid LastDispatchedCommand { get; private set; }
+
     public static async Task<ReeveHost> StartAsync(Guid workloadInstanceId, Action changed, CancellationToken cancellationToken)
     {
         var gateway = await KestrelMockGateway.StartAsync(new MockGatewayOptions { ExpectedInstanceId = workloadInstanceId });
@@ -55,6 +57,7 @@ public sealed class ReeveHost : IWorkloadCommandSender, IAsyncDisposable
     public async ValueTask<WorkloadCommandDispatch> SendAdapterCommandAsync(string workloadId, AdapterCommand command, CancellationToken ct = default)
     {
         if (workloadId != AdapterWorkloadId) return WorkloadCommandDispatch.NoTarget;
+        LastDispatchedCommand = command.CorrelationId;
         await _gateway.SendCommandAsync(command, ct);
         return new WorkloadCommandDispatch(WorkloadCommandDispatchOutcome.Delivered, 1, 1, 0);
     }

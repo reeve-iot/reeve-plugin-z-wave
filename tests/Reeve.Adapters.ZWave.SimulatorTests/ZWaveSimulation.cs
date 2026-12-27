@@ -1,4 +1,5 @@
 using System.Text;
+using Reeve.Adapters.Protocol;
 using Reeve.Contracts;
 using Reeve.Contracts.Devices.Canonical;
 using Reeve.PluginAbstractions;
@@ -68,6 +69,12 @@ public sealed class ZWaveSimulation : IAsyncLifetime
 
     public Task<NodeCommand> CommandAsync(int node, Func<NodeCommand, bool> expected) =>
         UntilAsync(() => Network.Commands.LastOrDefault(command => command.Node == node && expected(command)), $"the expected command at node {node}");
+
+    public Task<AdapterCommandResponse> AnswerToLastCommandAsync()
+    {
+        var command = Host.LastDispatchedCommand;
+        return UntilAsync(() => Host.Responses.FirstOrDefault(response => response.CorrelationId == command), $"the answer to command {command}");
+    }
 
     public Task<T> UntilAsync<T>(Func<T?> read, string awaited) where T : class => UntilAsync(read, awaited, StepDeadline);
 

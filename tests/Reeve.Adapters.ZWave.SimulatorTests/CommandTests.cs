@@ -81,11 +81,9 @@ public sealed class CommandTests(ZWaveSimulation simulation)
     [Fact]
     public async Task A_command_the_node_refuses_is_answered_as_failed()
     {
-        var answered = simulation.Host.Responses.Count;
-
         await SendAsync(8, DeviceType.Climate, DeviceCommandValue.Number("climate.coolingSetpoint", 90));
 
-        var response = await simulation.UntilAsync(() => simulation.Host.Responses.Skip(answered).FirstOrDefault(), "the adapter's answer");
+        var response = await simulation.AnswerToLastCommandAsync();
         response.Success.Should().BeFalse();
         response.ErrorCode.Should().Be("set_value_failed");
     }

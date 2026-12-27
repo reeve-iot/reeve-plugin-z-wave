@@ -99,9 +99,8 @@ public sealed class InclusionTests(ZWaveSimulation simulation)
         (await SubmitAsync("cancelled", waiting.Id)).Should().BeOfType<ConfigFlowResult.Poll>();
         (await SubmitAsync("competing", Flow.StartStep.Id, new() { ["Strategy"] = "Insecure" })).Should().BeOfType<ConfigFlowResult.Error>();
 
-        var answered = simulation.Host.Responses.Count;
         await Flow.OnFlowEndedAsync("cancelled", ConfigFlowEndReason.Aborted, CancellationToken.None);
-        await simulation.UntilAsync(() => simulation.Host.Responses.Skip(answered).FirstOrDefault(response => response.Success), "the controller to stop");
+        (await simulation.AnswerToLastCommandAsync()).Success.Should().BeTrue();
 
         const int node = 42;
         await simulation.Network.PrepareToJoinAsync(node, "plain switch");
