@@ -166,6 +166,21 @@ public sealed class ObservationTests
     }
 
     [Fact]
+    public async Task A_frame_that_overtook_the_answer_of_a_redescribe_is_not_replaced_by_it()
+    {
+        var rig = RedescribeRig.Create(WorkloadSessionOwnership.Local);
+        var redescribe = rig.StartRedescribe();
+        await rig.IngestLockFrameAsync();
+
+        rig.Answer.SetResult(RedescribeRig.RefreshedWithoutValues);
+
+        ((RedescribeResult.Described)await redescribe).Devices.Single().Should().BeOfType<DiscoveredLockDevice>();
+        var again = (RedescribeResult.Described)await rig.Replica.Plugin.RedescribeDeviceAsync(
+            $"{AdapterInstanceId}:14", new RedescribeOptions(), CancellationToken.None);
+        again.Devices.Single().Should().BeOfType<DiscoveredLockDevice>();
+    }
+
+    [Fact]
     public async Task A_frame_absorbed_by_a_redescribe_that_then_fails_is_announced()
     {
         var rig = RedescribeRig.Create(WorkloadSessionOwnership.Local);
@@ -252,9 +267,13 @@ public sealed class ObservationTests
         private static readonly ZwaveNodeValueDescriptor[] LockValues =
             [Value("Door Lock", 0x62, null, "targetMode"), Value("Door Lock", 0x62, null, "currentMode")];
 
-        public static WorkloadCommandAwaitResult Refreshed { get; } = WorkloadCommandAwaitResult.Completed(
+        public static WorkloadCommandAwaitResult Refreshed { get; } = RefreshedWith(LockValues);
+
+        public static WorkloadCommandAwaitResult RefreshedWithoutValues { get; } = RefreshedWith([]);
+
+        private static WorkloadCommandAwaitResult RefreshedWith(ZwaveNodeValueDescriptor[] values) => WorkloadCommandAwaitResult.Completed(
             new AdapterCommandResponse(Guid.Empty, true, null, null, JsonSerializer.Serialize(new ZwaveDiscoveryEnvelope(
-                AdapterInstanceId, 14, "node-added", "Vendor", "Mystery", "0x0001", null, null, LockValues, DateTimeOffset.UtcNow))));
+                AdapterInstanceId, 14, "node-added", "Vendor", "Mystery", "0x0001", null, null, values, DateTimeOffset.UtcNow))));
 
         public static WorkloadCommandAwaitResult NotReady { get; } = WorkloadCommandAwaitResult.Completed(
             new AdapterCommandResponse(Guid.Empty, false, ZwaveErrorCodes.ZwaveJsServerNotReady, "the session dropped", null));

@@ -63,6 +63,9 @@ are optional as a set, but a network that has secure nodes must never come up wi
 
 On connecting to zwave-js the adapter requests API schema 35 and calls `start_listening`, which returns the whole known
 network. It replays that as discovery, so a restart does not leave Reeve with an empty snapshot until each node reports.
+The answer is applied where messages are received, before the next message is read. A node becomes ready, with its
+values, moments after the inventory was sent, and the older inventory must not replace that. The node read at the end of
+a redescribe is applied the same way.
 A failure after the connection is made, in that handshake or while handling a message, closes the socket and the adapter
 reconnects and replays again. Node dumps follow the zwave-js server's node state: `productId` and `productType` travel
 as `0x`-prefixed four-digit hex, the generic label of `deviceClass` becomes the device class, and the vendor is the

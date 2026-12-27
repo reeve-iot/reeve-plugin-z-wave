@@ -764,6 +764,43 @@ public sealed class SessionBridgeTests : IAsyncLifetime
             () => _gateway.Discovered().Any(d => d.ExternalId == $"{InstanceId}:18" && d.Model == "Interviewed"), _cts.Token);
     }
 
+    [Fact]
+    public async Task A_node_event_right_after_a_refresh_is_not_replaced_by_the_refreshed_data()
+    {
+        _bridge.SetDiscoveryReadyForTest();
+        await _ws.RaiseNodeAddedAsync(NodeInfo(19, "Old", endpoint: 1));
+        _ws.RefreshResponder = async (nodeId, _) =>
+        {
+            await _ws.RaiseInterviewCompletedAsync(nodeId);
+            return Ok();
+        };
+        _ws.CurrentNodeInfoResponder = (nodeId, _) => Task.FromResult<NodeInfo?>(NodeInfo(nodeId, "Refreshed", endpoint: 2).Node);
+        _ws.AfterNodeRead = () => _ws.RaiseNodeAddedAsync(NodeInfo(19, "Newer", endpoint: 3));
+
+        (await RefreshCommandAsync(19)).Success.Should().BeTrue();
+
+        var snapshot = await _bridge.BuildSnapshotAsync(_cts.Token);
+        snapshot.Devices.Single(d => d.ExternalId == $"{InstanceId}:19").Model.Should().Be("Newer");
+    }
+
+    [Fact]
+    public async Task A_refreshed_node_brings_the_units_of_its_values()
+    {
+        _bridge.SetDiscoveryReadyForTest();
+        await _ws.RaiseNodeAddedAsync(SeedNode(24));
+        _ws.RefreshResponder = async (nodeId, _) =>
+        {
+            await _ws.RaiseInterviewCompletedAsync(nodeId);
+            return Ok();
+        };
+        _ws.CurrentNodeInfoResponder = (_, _) => Task.FromResult<NodeInfo?>(
+            SeedNode(24, new NodeValueInfo(0x31, "Multilevel Sensor", "Air temperature", null, 0, "Air temperature", "°F", false, 68)).Node);
+
+        var response = await RefreshCommandAsync(24);
+
+        JsonSerializer.Deserialize<ZwaveDiscoveryEnvelope>(response.PayloadJson!)!.Values!.Single().Unit.Should().Be("°F");
+    }
+
     private Task<AdapterCommandResponse> RefreshCommandAsync(int nodeId)
     {
         var correlationId = Guid.NewGuid();

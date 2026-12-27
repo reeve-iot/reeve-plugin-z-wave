@@ -424,8 +424,8 @@ public sealed class SessionScenario : IAsyncLifetime
             Task.FromResult(Ok());
         public Task<ZwaveJsResultEnvelope> RefreshInfoAsync(int nodeId, CancellationToken cancellationToken) =>
             Task.FromResult(Ok());
-        public Task<NodeInfo?> GetCurrentNodeInfoAsync(int nodeId, CancellationToken cancellationToken) =>
-            Task.FromResult<NodeInfo?>(null);
+        public Task<bool> ReadNodeAsync(int nodeId, Action<NodeInfo> applyInMessageOrder, CancellationToken cancellationToken) =>
+            Task.FromResult(false);
         public Task<ZwaveJsResultEnvelope> BeginInclusionAsync(BeginInclusionArgs args, CancellationToken cancellationToken) =>
             Task.FromResult(Ok());
         public Task<ZwaveJsResultEnvelope> StopInclusionAsync(CancellationToken cancellationToken) => Task.FromResult(Ok());

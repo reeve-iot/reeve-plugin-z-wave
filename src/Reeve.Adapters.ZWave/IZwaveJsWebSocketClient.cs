@@ -23,7 +23,7 @@ public interface IZwaveJsWebSocketClient : IAsyncDisposable
     Task StartListeningAsync(CancellationToken cancellationToken);
     Task<ZwaveJsResultEnvelope> NodeSetValueAsync(NodeSetValueArgs args, CancellationToken cancellationToken);
     Task<ZwaveJsResultEnvelope> RefreshInfoAsync(int nodeId, CancellationToken cancellationToken);
-    Task<NodeInfo?> GetCurrentNodeInfoAsync(int nodeId, CancellationToken cancellationToken);
+    Task<bool> ReadNodeAsync(int nodeId, Action<NodeInfo> applyInMessageOrder, CancellationToken cancellationToken);
     Task<ZwaveJsResultEnvelope> BeginInclusionAsync(BeginInclusionArgs args, CancellationToken cancellationToken);
     Task<ZwaveJsResultEnvelope> StopInclusionAsync(CancellationToken cancellationToken);
 }

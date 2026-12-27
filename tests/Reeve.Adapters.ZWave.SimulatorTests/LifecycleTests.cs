@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AwesomeAssertions;
 using Reeve.Contracts.Devices.Canonical;
 using Reeve.PluginAbstractions;
@@ -10,6 +11,7 @@ namespace Reeve.Adapters.ZWave.SimulatorTests;
 public sealed class LifecycleTests
 {
     private const int Switch = 20;
+    private const int NodesInTheNetwork = 25;
 
     private static readonly TimeSpan LongerThanTheInclusionLease = TimeSpan.FromSeconds(50);
 
@@ -47,6 +49,43 @@ public sealed class LifecycleTests
         await BeginInclusionAsync(simulation);
 
         await simulation.ControllerInclusionAsync(open: false, LongerThanTheInclusionLease);
+    }
+
+    [Fact]
+    public async Task Every_device_keeps_its_type_and_values_when_the_adapter_restarts()
+    {
+        const int restarts = 3;
+        await using var simulation = new ZWaveSimulation();
+        await simulation.InitializeAsync();
+        await simulation.UntilAsync(
+            () => simulation.LastDiscovered().Count == NodesInTheNetwork && simulation.LastDiscovered().Values.Count(device => device is DiscoveredUnknownDevice) == 1 ? simulation : null,
+            "the type of every node");
+        var before = Descriptions(simulation);
+
+        for (var restart = 1; restart <= restarts; restart++)
+        {
+            var snapshots = simulation.Host.Frames.Snapshots().Count;
+            await simulation.RestartAdapterAsync();
+            await simulation.UntilAsync(() => simulation.Host.Frames.Snapshots().Count > snapshots ? simulation : null, "the session of the new adapter");
+            await ReachesTheHostAsync(simulation, level: 10 + restart);
+            await simulation.UntilAsync(() => Descriptions(simulation).SequenceEqual(before) ? simulation : null, $"every device after restart {restart}");
+            await ReachesTheHostAsync(simulation, level: 20 + restart);
+
+            Descriptions(simulation).Should().Equal(before);
+        }
+    }
+
+    private static string[] Descriptions(ZWaveSimulation simulation) =>
+        [.. simulation.LastDiscovered().OrderBy(device => device.Key, StringComparer.Ordinal)
+            .Select(device => JsonSerializer.Serialize(device.Value, device.Value.GetType()))];
+
+    private static async Task ReachesTheHostAsync(ZWaveSimulation simulation, int level)
+    {
+        await simulation.UntilAsync(
+            () => simulation.AdapterOutput.Any(line => line.Contains("WebSocket connected to zwave-js-server", StringComparison.Ordinal)) ? simulation : null,
+            "the adapter to listen to zwave-js");
+        await simulation.Network.ReportAsync(12, "BatteryCCReport", new { level });
+        await simulation.UntilAsync(() => simulation.LastBatteryLevel(12) == level ? simulation : null, $"battery level {level} in the host");
     }
 
     [Fact]

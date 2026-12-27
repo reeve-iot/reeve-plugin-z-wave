@@ -55,6 +55,32 @@ public sealed class StubZwaveJsServerTests
     }
 
     [Fact]
+    public async Task A_node_that_becomes_ready_after_the_inventory_was_sent_keeps_its_values()
+    {
+        await using var stub = new StubZwaveJsServer { AnswersStartListening = false };
+        await stub.Start();
+        await using var client = new ZwaveJsWebSocketClient(NullLogger<ZwaveJsWebSocketClient>.Instance, new ZWaveMetrics());
+        var applied = new List<(bool WhileReceiving, int Values)>();
+        var receiving = new AsyncLocal<bool>();
+        client.NodeAdded += added =>
+        {
+            applied.Add((receiving.Value, added.Node.Values!.Count));
+            return Task.CompletedTask;
+        };
+        await client.ConnectAsync(new Uri($"ws://127.0.0.1:{stub.Port}"), CancellationToken.None);
+        var listening = client.StartListeningAsync(CancellationToken.None);
+        receiving.Value = true;
+
+        await client.DispatchMessageForTestAsync(
+            """{"type":"result","messageId":"1","success":true,"result":{"state":{"nodes":[{"nodeId":7,"ready":false,"values":[]}]}}}""");
+        await client.DispatchMessageForTestAsync(
+            """{"type":"event","event":{"source":"node","event":"ready","nodeId":7,"nodeState":{"nodeId":7,"values":[{"commandClass":37,"property":"currentValue","value":true}]}}}""");
+
+        applied.Should().Equal([(true, 0), (true, 1)], "the inventory must be applied while its message is handled, before the next one is read");
+        await listening;
+    }
+
+    [Fact]
     public async Task Node_added_event_publishes_session_discovery_frame()
     {
         await using var stub = new StubZwaveJsServer();

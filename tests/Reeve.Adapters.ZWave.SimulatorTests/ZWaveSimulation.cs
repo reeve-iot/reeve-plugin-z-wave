@@ -80,6 +80,14 @@ public sealed class ZWaveSimulation : IAsyncLifetime
 
     public Task StopAdapterAsync() => _adapter!.StopAsync();
 
+    public double? LastBatteryLevel(int node) =>
+        (Sink.CanonicalStateChanges.LastOrDefault(change => change.DeviceSourceId == SourceId(node))?.State as SensorDevice)?.BatteryLevel;
+
+    public Task RestartAdapterAsync() => _adapter!.RestartAsync();
+
+    public IReadOnlyDictionary<string, TypedDiscoveredDevice> LastDiscovered() =>
+        Sink.Discovered.GroupBy(device => device.SourceId).ToDictionary(discoveries => discoveries.Key, discoveries => discoveries.Last());
+
     public static string SourceId(int node) => $"default:{node}";
 
     public Task<TDevice> DiscoveredAsync<TDevice>(int node) where TDevice : TypedDiscoveredDevice =>

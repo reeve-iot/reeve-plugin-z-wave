@@ -366,7 +366,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             nodeGeneration = _nodeGenerations.GetValueOrDefault(nodeId);
         }
 
-        var committed = false;
+        NodeInfo? committed = null;
         try
         {
             var refreshTask = _wsClient.RefreshInfoAsync(nodeId, timeout.Token);
@@ -399,28 +399,36 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
                     $"The interview for Z-Wave node {nodeId} failed.");
             }
 
-            var refreshedNode = await _wsClient.GetCurrentNodeInfoAsync(nodeId, timeout.Token);
-            if (refreshedNode is null)
+            var read = await _wsClient.ReadNodeAsync(nodeId, node =>
+            {
+                List<DeviceStateMessage> reseeded;
+                lock (nodeLock)
+                {
+                    if (timeout.IsCancellationRequested ||
+                        _nodeGenerations.GetValueOrDefault(nodeId) != nodeGeneration ||
+                        Volatile.Read(ref _connectionGeneration) != connectionGeneration ||
+                        !_knownNodes.ContainsKey(nodeId))
+                    {
+                        return;
+                    }
+                    _pendingNodeRefreshes.TryRemove(new KeyValuePair<int, PendingNodeRefresh>(nodeId, pending));
+                    reseeded = ApplyNodeLocked(node);
+                    committed = node;
+                }
+                PublishNode(node, reseeded);
+            }, timeout.Token);
+            if (!read)
             {
                 return Fail(correlationId, ZwaveErrorCodes.ZwaveJsServerNotReady,
                     $"Current node information for Z-Wave node {nodeId} is unavailable after interview.");
             }
-
-            lock (nodeLock)
+            if (committed is null)
             {
-                if (_nodeGenerations.GetValueOrDefault(nodeId) != nodeGeneration ||
-                    Volatile.Read(ref _connectionGeneration) != connectionGeneration ||
-                    !_knownNodes.ContainsKey(nodeId))
-                {
-                    return Fail(correlationId, ZwaveErrorCodes.ZwaveJsServerNotReady,
-                        $"Z-Wave node {nodeId} changed ownership or was removed during refresh.");
-                }
-                _knownNodes[nodeId] = refreshedNode;
-                committed = true;
-                _client?.PublishAsync(BuildDiscoveredMessage(refreshedNode));
+                return Fail(correlationId, ZwaveErrorCodes.ZwaveJsServerNotReady,
+                    $"Z-Wave node {nodeId} changed ownership or was removed during refresh.");
             }
             return new AdapterCommandResponse(correlationId, true, null, null,
-                JsonSerializer.Serialize(BuildDiscoveryEnvelope(refreshedNode), ZWaveAdapterJson.Default.ZwaveDiscoveryEnvelope));
+                JsonSerializer.Serialize(BuildDiscoveryEnvelope(committed), ZWaveAdapterJson.Default.ZwaveDiscoveryEnvelope));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -445,7 +453,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             lock (nodeLock)
             {
                 _pendingNodeRefreshes.TryRemove(new KeyValuePair<int, PendingNodeRefresh>(nodeId, pending));
-                if (!committed && pending.DeferredNode is { } node &&
+                if (committed is null && pending.DeferredNode is { } node &&
                     pending.Completion.Task is { IsCompletedSuccessfully: true, Result.Completed: true } &&
                     Volatile.Read(ref _connectionGeneration) == connectionGeneration)
                 {

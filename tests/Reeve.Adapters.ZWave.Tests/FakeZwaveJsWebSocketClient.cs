@@ -31,6 +31,7 @@ internal sealed class FakeZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public Func<CancellationToken, Task<ZwaveJsResultEnvelope>>? SetValueCompletion { get; set; }
     public Func<int, CancellationToken, Task<ZwaveJsResultEnvelope>>? RefreshResponder { get; set; }
     public Func<int, CancellationToken, Task<NodeInfo?>>? CurrentNodeInfoResponder { get; set; }
+    public Func<Task>? AfterNodeRead { get; set; }
     private readonly Dictionary<int, NodeInfo> _currentNodes = new();
 
     public Task RaiseValueUpdatedAsync(NodeValueUpdatedEvent evt) => NodeValueUpdated?.Invoke(evt) ?? Task.CompletedTask;
@@ -92,9 +93,16 @@ internal sealed class FakeZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public Task<ZwaveJsResultEnvelope> RefreshInfoAsync(int nodeId, CancellationToken cancellationToken) =>
         RefreshResponder?.Invoke(nodeId, cancellationToken) ?? Task.FromResult(NextResult);
 
-    public Task<NodeInfo?> GetCurrentNodeInfoAsync(int nodeId, CancellationToken cancellationToken) =>
-        CurrentNodeInfoResponder?.Invoke(nodeId, cancellationToken) ??
-        Task.FromResult(_currentNodes.TryGetValue(nodeId, out var node) ? node : null);
+    public async Task<bool> ReadNodeAsync(int nodeId, Action<NodeInfo> applyInMessageOrder, CancellationToken cancellationToken)
+    {
+        var node = CurrentNodeInfoResponder is null
+            ? _currentNodes.GetValueOrDefault(nodeId)
+            : await CurrentNodeInfoResponder(nodeId, cancellationToken);
+        if (node is null) return false;
+        applyInMessageOrder(node);
+        if (AfterNodeRead is not null) await AfterNodeRead();
+        return true;
+    }
 
     public Task<ZwaveJsResultEnvelope> BeginInclusionAsync(BeginInclusionArgs args, CancellationToken cancellationToken)
     {

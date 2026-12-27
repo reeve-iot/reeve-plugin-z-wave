@@ -7,13 +7,15 @@ internal sealed class AdapterProcess : IAsyncDisposable
 {
     private const string ImageVariable = "ZWAVE_ADAPTER_IMAGE";
 
-    private readonly ChildProcess _process;
+    private readonly Func<ChildProcess> _start;
+    private ChildProcess _process;
     private readonly string? _container;
     private readonly DirectoryInfo _cache;
 
-    private AdapterProcess(ChildProcess process, string? container, DirectoryInfo cache)
+    private AdapterProcess(Func<ChildProcess> start, string? container, DirectoryInfo cache)
     {
-        _process = process;
+        _start = start;
+        _process = start();
         _container = container;
         _cache = cache;
     }
@@ -38,14 +40,14 @@ internal sealed class AdapterProcess : IAsyncDisposable
             var container = $"zwave-adapter-{instanceId:N}";
             var variables = environment.Keys.SelectMany(name => new[] { "--env", name });
             return new AdapterProcess(
-                ChildProcess.Start("docker", ["run", "--rm", "--name", container, "--network", "host", .. variables, image], environment, _ => changed()),
+                () => ChildProcess.Start("docker", ["run", "--rm", "--name", container, "--network", "host", "--volume", $"{container}:/var/lib/zwave-js", .. variables, image], environment, _ => changed()),
                 container, cache);
         }
 
         environment["ZWave__ZwaveJsServerEntryPoint"] = Path.Combine(BuildOutput.ZwaveJsBundle, "node_modules/@zwave-js/server/dist-cjs/bin/server.js");
         environment["ZWave__CacheDirectory"] = cache.FullName;
         environment["ZWave__KeyHashStateFile"] = Path.Combine(cache.FullName, ".key-hash");
-        return new AdapterProcess(ChildProcess.Start("dotnet", [BuildOutput.AdapterAssembly], environment, _ => changed()), null, cache);
+        return new AdapterProcess(() => ChildProcess.Start("dotnet", [BuildOutput.AdapterAssembly], environment, _ => changed()), null, cache);
     }
 
     public async Task StopAsync()
@@ -56,6 +58,13 @@ internal sealed class AdapterProcess : IAsyncDisposable
         await using var stop = ChildProcess.Start(command, arguments, new Dictionary<string, string>(), _ => { });
         await stop.WaitForExitAsync();
         await _process.WaitForExitAsync();
+    }
+
+    public async Task RestartAsync()
+    {
+        await StopAsync();
+        await _process.DisposeAsync();
+        _process = _start();
     }
 
     private static int FreePort()
@@ -73,6 +82,11 @@ internal sealed class AdapterProcess : IAsyncDisposable
             await removal.WaitForExitAsync();
         }
         await _process.DisposeAsync();
+        if (_container is not null)
+        {
+            await using var removal = ChildProcess.Start("docker", ["volume", "rm", "--force", _container], new Dictionary<string, string>(), _ => { });
+            await removal.WaitForExitAsync();
+        }
         _cache.Delete(recursive: true);
     }
 }

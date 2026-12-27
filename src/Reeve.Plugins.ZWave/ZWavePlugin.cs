@@ -25,6 +25,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
     private readonly ConcurrentDictionary<string, TypedDiscoveredDevice> _deviceRegistry = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, ZwaveDiscoveryEnvelope> _knownNodes = new();
+    private readonly object _discoveryGate = new();
     private readonly ConcurrentDictionary<int, PendingRedescribe> _pendingRedescribes = new();
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, object?>> _reportedState = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(int NodeId, int CommandClass), byte> _unmappedCommandClassesWarned = new();
@@ -298,12 +299,11 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
             return new RedescribeResult.NotSupported("Z-Wave adapter is not ready.");
         }
 
-        _knownNodes[nodeId] = refreshed;
-        var typed = ClassifyNodeSnapshot(refreshed);
-        PruneReportedState(deviceSourceId, typed);
-        SeedReportedState(deviceSourceId, refreshed, typed);
-        _deviceRegistry[deviceSourceId] = typed;
-        return new RedescribeResult.Described([typed], [], []);
+        lock (_discoveryGate)
+        {
+            var newerFrame = _pendingRedescribes.TryGetValue(nodeId, out var pending) ? pending.Absorbed : null;
+            return new RedescribeResult.Described([newerFrame ?? ApplyDiscovery(refreshed)], [], []);
+        }
     }
 
     private TypedDiscoveredDevice? SettleRedescribe(int nodeId, PendingRedescribe pending, bool described)
@@ -496,8 +496,12 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
     private async Task ProcessDiscoveryAsync(ZwaveDiscoveryEnvelope envelope)
     {
-        var typed = ApplyDiscovery(envelope);
-        if (AbsorbedByRedescribe(envelope.NodeId, typed)) return;
+        TypedDiscoveredDevice typed;
+        lock (_discoveryGate)
+        {
+            typed = ApplyDiscovery(envelope);
+            if (AbsorbedByRedescribe(envelope.NodeId, typed)) return;
+        }
 
         await _hostServices.DeviceEvents.DeviceDiscoveredAsync(typed, CancellationToken.None);
     }

@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Reeve.Adapters.ZWave.Tests" />
+    <InternalsVisibleTo Include="Reeve.Adapters.ZWave.IntegrationTests" />
   </ItemGroup>
 
   <ItemGroup>

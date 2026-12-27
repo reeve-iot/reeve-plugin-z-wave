@@ -13,13 +13,18 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
 
     private readonly ILogger<ZwaveJsWebSocketClient> _logger;
     private readonly ZWaveMetrics _metrics;
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<ZwaveJsResultEnvelope>> _pending = new();
+    private readonly ConcurrentDictionary<string, PendingAnswer> _pending = new();
     private readonly SemaphoreSlim _sendLock = new(1, 1);
 
     private ClientWebSocket? _socket;
     private CancellationTokenSource? _receiveCts;
     private Task? _receiveLoop;
     private long _messageCounter;
+
+    private sealed record PendingAnswer(Func<ZwaveJsResultEnvelope, Task>? ApplyInMessageOrder)
+    {
+        public TaskCompletionSource<ZwaveJsResultEnvelope> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 
     public ZwaveJsWebSocketClient(ILogger<ZwaveJsWebSocketClient> logger, ZWaveMetrics metrics)
     {
@@ -91,11 +96,8 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public Task SetApiSchemaAsync(CancellationToken cancellationToken) =>
         SendCommandAsync("set_api_schema", new SetApiSchemaArgs(ZwaveJsProtocol.SchemaVersion), cancellationToken);
 
-    public async Task StartListeningAsync(CancellationToken cancellationToken)
-    {
-        var result = await SendCommandAsync("start_listening", new StartListeningArgs(), cancellationToken);
-        await SeedFromStartListeningAsync(result);
-    }
+    public Task StartListeningAsync(CancellationToken cancellationToken) =>
+        SendCommandAsync("start_listening", new StartListeningArgs(), cancellationToken, DefaultCommandTimeout, SeedFromStartListeningAsync);
 
     internal async Task SeedFromStartListeningAsync(ZwaveJsResultEnvelope result)
     {
@@ -118,9 +120,23 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
     public Task<ZwaveJsResultEnvelope> RefreshInfoAsync(int nodeId, CancellationToken cancellationToken) =>
         SendCommandAsync("node.refresh_info", new NodeRefreshInfoArgs(nodeId), cancellationToken, TimeSpan.FromSeconds(120));
 
-    public async Task<NodeInfo?> GetCurrentNodeInfoAsync(int nodeId, CancellationToken cancellationToken)
+    public async Task<bool> ReadNodeAsync(int nodeId, Action<NodeInfo> applyInMessageOrder, CancellationToken cancellationToken)
     {
-        var result = await SendCommandAsync("start_listening", new StartListeningArgs(), cancellationToken, TimeSpan.FromSeconds(120));
+        var found = false;
+        await SendCommandAsync("start_listening", new StartListeningArgs(), cancellationToken, TimeSpan.FromSeconds(120), result =>
+        {
+            if (NodeIn(result, nodeId) is { } node)
+            {
+                applyInMessageOrder(node);
+                found = true;
+            }
+            return Task.CompletedTask;
+        });
+        return found;
+    }
+
+    private static NodeInfo? NodeIn(ZwaveJsResultEnvelope result, int nodeId)
+    {
         if (!result.Success || result.Result is not JsonObject resultObj ||
             resultObj["state"] is not JsonObject stateObj || stateObj["nodes"] is not JsonArray nodes)
         {
@@ -145,7 +161,8 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         SendCommandAsync(command, args, cancellationToken, DefaultCommandTimeout);
 
     private async Task<ZwaveJsResultEnvelope> SendCommandAsync(
-        string command, object? args, CancellationToken cancellationToken, TimeSpan timeout)
+        string command, object? args, CancellationToken cancellationToken, TimeSpan timeout,
+        Func<ZwaveJsResultEnvelope, Task>? applyInMessageOrder = null)
     {
         var socket = _socket;
         if (socket is null || socket.State != WebSocketState.Open)
@@ -154,8 +171,8 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         }
 
         var messageId = Interlocked.Increment(ref _messageCounter).ToString(CultureInfo.InvariantCulture);
-        var tcs = new TaskCompletionSource<ZwaveJsResultEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[messageId] = tcs;
+        var pending = new PendingAnswer(applyInMessageOrder);
+        _pending[messageId] = pending;
 
         var envelope = new JsonObject
         {
@@ -192,7 +209,7 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(timeout);
-            return await tcs.Task.WaitAsync(timeoutCts.Token);
+            return await pending.Completion.Task.WaitAsync(timeoutCts.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -269,9 +286,9 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
             var resultNode = obj["result"];
             var errorCode = obj["errorCode"]?.GetValue<string>();
             var message = (obj["message"] ?? obj["zwaveErrorMessage"])?.GetValue<string>();
-            if (_pending.TryGetValue(messageId, out var tcs))
+            if (_pending.TryGetValue(messageId, out var pending))
             {
-                tcs.TrySetResult(new ZwaveJsResultEnvelope(messageId, success, resultNode, errorCode, message));
+                await AnswerAsync(pending, new ZwaveJsResultEnvelope(messageId, success, resultNode, errorCode, message));
             }
             return;
         }
@@ -279,6 +296,19 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         if (type == ZwaveJsProtocol.EventType)
         {
             await DispatchEventAsync(obj);
+        }
+    }
+
+    private static async Task AnswerAsync(PendingAnswer pending, ZwaveJsResultEnvelope answer)
+    {
+        try
+        {
+            if (pending.ApplyInMessageOrder is not null) await pending.ApplyInMessageOrder(answer);
+            pending.Completion.TrySetResult(answer);
+        }
+        catch (Exception ex)
+        {
+            pending.Completion.TrySetException(ex);
         }
     }
 
@@ -520,9 +550,9 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
 
     private void FailPending(string reason)
     {
-        foreach (var tcs in _pending.Values)
+        foreach (var pending in _pending.Values)
         {
-            tcs.TrySetException(new ZwaveJsProtocolException($"WebSocket disconnected: {reason}", DisconnectedErrorCode));
+            pending.Completion.TrySetException(new ZwaveJsProtocolException($"WebSocket disconnected: {reason}", DisconnectedErrorCode));
         }
         _pending.Clear();
     }
