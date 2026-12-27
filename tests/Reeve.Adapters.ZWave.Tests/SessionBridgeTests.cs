@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AwesomeAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -358,6 +359,28 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         _ws.LastSetValue.ValueId.CommandClass.Should().Be(0x25);
         _ws.LastSetValue.ValueId.Property.Should().Be("targetValue");
         _ws.LastSetValue.ValueId.Endpoint.Should().BeNull("an omitted zwave-js endpoint selects the root value");
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(5, false)]
+    [InlineData(254, true)]
+    [InlineData(255, true)]
+    public async Task HandleCommand_SetValue_FailsWhenZwaveJsReportsThatTheNodeDidNotTakeTheValue(int status, bool taken)
+    {
+        _ws.SetValueResponder = _ => new ZwaveJsResultEnvelope(
+            "m", true, new JsonObject { ["result"] = new JsonObject { ["status"] = status, ["message"] = "detail" } }, null, null);
+        var correlationId = Guid.NewGuid();
+        var payload = JsonSerializer.Serialize(new ZwaveCommandEnvelope(InstanceId, correlationId, 6, "Binary Switch", 0x25, null, "targetValue", null, true));
+
+        var response = await _bridge.HandleCommandAsync(new AdapterCommand(SessionBridge.SetValueCommandKind, correlationId, payload), _cts.Token);
+
+        response.Success.Should().Be(taken);
+        response.ErrorCode.Should().Be(taken ? null : ZwaveErrorCodes.SetValueFailed);
     }
 
     [Fact]

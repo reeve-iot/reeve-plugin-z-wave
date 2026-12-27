@@ -119,6 +119,7 @@ public static class ZwaveErrorCodes
     public const string InvalidStrategy = "invalid_strategy";
     public const string InclusionPhaseMismatch = "inclusion_phase_mismatch";
     public const string InclusionAlreadyRunning = "inclusion_already_running";
+    public const string SetValueFailed = "set_value_failed";
 }
 
 public enum ZwaveInclusionStrategy

@@ -39,6 +39,28 @@ public sealed record NodeSetValueArgs(
     NodeValueId ValueId,
     object? Value);
 
+internal static class ZwaveJsSetValueStatus
+{
+    public static string? RefusalOf(ZwaveJsResultEnvelope result)
+    {
+        if ((result.Result as JsonObject)?["result"] is not JsonObject outcome
+            || outcome["status"] is not JsonValue status || !status.TryGetValue<int>(out var code)) return null;
+
+        var refusal = code switch
+        {
+            0 => "the device does not support it",
+            2 => "the device or the controller failed the command",
+            3 => "the endpoint does not exist",
+            4 => "zwave-js cannot set this value",
+            5 => "the value is invalid",
+            _ => null,
+        };
+        return refusal is not null && outcome["message"] is JsonValue message && message.TryGetValue<string>(out var detail)
+            ? $"{refusal} ({detail})"
+            : refusal;
+    }
+}
+
 public sealed record NodeRefreshInfoArgs(int NodeId);
 
 public sealed record NodeValueId(

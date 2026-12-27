@@ -206,6 +206,11 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             Value: cmd.Value);
 
         var result = await _wsClient.NodeSetValueAsync(args, CancellationToken.None);
+        if (result.Success && ZwaveJsSetValueStatus.RefusalOf(result) is { } refusal)
+        {
+            return Fail(command.CorrelationId, ZwaveErrorCodes.SetValueFailed,
+                $"Node {cmd.NodeId} did not take {cmd.CommandClassName} {cmd.Property}: {refusal}");
+        }
         return new AdapterCommandResponse(command.CorrelationId, result.Success, result.ErrorCode, result.Message);
     }
 
