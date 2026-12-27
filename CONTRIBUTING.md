@@ -65,7 +65,7 @@ dotnet test ReevePluginZWave.slnx -c Release
 sh tools/third-party-notices/test-os-packages.sh
 ```
 
-The tests need no Z-Wave controller, no Docker and no Reeve backend. The solution holds four suites:
+These tests need no Z-Wave controller, no Docker and no Reeve backend. The solution holds four suites:
 
 | Suite | What it covers |
 |---|---|
@@ -74,11 +74,37 @@ The tests need no Z-Wave controller, no Docker and no Reeve backend. The solutio
 | `Reeve.Adapters.ZWave.SessionTests` | The adapter's workload session against the mock gateway from `Reeve.Adapters.Protocol.MockGateway`. |
 | `Reeve.Adapters.ZWave.IntegrationTests` | The adapter's bridge against an in-process zwave-js stub. |
 
+### Simulated Z-Wave network
+
+`tests/Reeve.Adapters.ZWave.SimulatorTests` proves the whole chain without a controller. It is not in the solution,
+because it needs Node.js 20 or later on the `PATH` and installs the adapter's npm bundle from `package-lock.json` on its
+first build:
+
+```bash
+dotnet test tests/Reeve.Adapters.ZWave.SimulatorTests -c Release
+```
+
+The suite starts the mock controller that `zwave-js` ships (`bin/mock-server.cjs`), the adapter as its own process with
+the real `zwave-js-server`, and the plugin in the TestKit harness behind the mock workload gateway. The adapter connects
+to the mock controller through its ordinary serial port setting, as `tcp://127.0.0.1:<port>`, so it has no simulator
+option; Reeve accepts only a path under `/dev` for that parameter. The network keys are random for each run.
+
+`Simulator/network.cjs` describes the nodes and takes instructions from the tests over standard input. It also works
+around what the mock server lacks: it splits TCP chunks into serial frames, answers Battery and Central Scene queries,
+keeps the state of each endpoint, and repeats the S2 key confirmation until the PIN is entered, as a device does.
+
+To run the same suite against an image, name it in `ZWAVE_ADAPTER_IMAGE`:
+
+```bash
+ZWAVE_ADAPTER_IMAGE=zwave-adapter:dev dotnet test tests/Reeve.Adapters.ZWave.SimulatorTests -c Release
+```
+
 ## Pull requests
 
 Open pull requests against `main`. The CI workflow (`.github/workflows/ci.yml`) builds the solution, runs the tests and
-the notices script test, and packs the plugin without a signature on every pull request and every push to `main`. It
-also builds the adapter image for `linux/amd64` and `linux/arm64` without pushing it. Update the documentation and
+the notices script test, and packs and validates the plugin without a signature on every pull request and every push to
+`main`. It also builds the adapter image for `linux/amd64` and `linux/arm64` without pushing it, and runs the simulator
+suite against each image. Update the documentation and
 `CHANGELOG.md` in the same pull request when behaviour, configuration or the manifest changes.
 
 Some changes need extra care:
@@ -86,7 +112,7 @@ Some changes need extra care:
 - Network keys travel by environment variable only. Never log them, put them in a payload or write them to a file.
 - Values zwave-js marks `secret` never leave the adapter. Live value events carry no metadata, so they are filtered by
   `ZWaveSecretCommandClasses`; when you move `zwave-js`, check its generated CC values for `secret: true` and add any
-  new command class there.
+  new command class there. Then run the [simulator suite](#simulated-z-wave-network).
 - Every Z-Wave wire type lives in `src/Reeve.Adapters.ZWave.Contracts`. Records are read positionally and enums by
   value, and a plugin and an adapter of different versions talk to each other while an upgrade rolls out, so append new
   members and never insert or reorder them. Add new messages there, not to `Reeve.Adapters.Protocol`.
@@ -108,9 +134,9 @@ The Release workflow (`.github/workflows/release.yml`) runs on that tag:
 
 1. It runs CI.
 2. At the same time it builds the adapter image without a cache, natively for `linux/amd64` on `ubuntu-latest` and for
-   `linux/arm64` on `ubuntu-24.04-arm`. It checks that the `REEVE_PLUGIN_SIGNING_KEY` secret is the Reeve publisher key.
-   When both images are built and the key is right, it writes the OCI image index that lists both images, stamps the
-   index digest into a copy of `reeve-plugin.json`, and packs the plugin with `reeve-plugindev pack`, signed under the
+   `linux/arm64` on `ubuntu-24.04-arm`. When both images are built, a job in the `release` environment checks that the
+   `REEVE_PLUGIN_SIGNING_KEY` secret is the Reeve publisher key, writes the OCI image index that lists both
+   images, stamps the index digest into a copy of `reeve-plugin.json`, and packs the plugin with `reeve-plugindev pack`, signed under the
    `reeve` signer label. It then checks that the packed manifest carries the version, the signer, the digest, a
    signature on every build and the `minSdkVersion` floor.
 3. It extracts the `## [X.Y.Z]` section of `CHANGELOG.md` and fails when its heading has no date or the section is
@@ -120,10 +146,11 @@ The Release workflow (`.github/workflows/release.yml`) runs on that tag:
    index digest is the one the plugin names), and the plugin to
    `ghcr.io/reeve-iot/reeve-plugin-z-wave:X.Y.Z`. It pushes nothing when the plugin version already exists, and it
    stops when the image version already holds a different digest.
-5. It creates the GitHub Release, with the `CHANGELOG.md` section as its notes.
+5. It checks that both packages pull anonymously, then creates the GitHub Release, with the `CHANGELOG.md`
+   section as its notes.
 
-The signing secret must hold the Reeve publisher key in PEM form; the workflow compares its public half with the
-publisher's. The plugin and the image always share a version. A published version is never replaced: to correct a
+The signing secret must hold the Reeve publisher's ML-DSA-65 key in PEM form; the workflow compares its public half
+with the publisher's. The plugin and the image always share a version. A published version is never replaced: to correct a
 bad release, publish the next version. Packages that ghcr.io creates on a first push are private, so on the first
-release make both packages public in the organisation's package settings. The two per-architecture images appear
-there as untagged versions of the adapter package; the tagged index needs them, so never delete untagged versions.
+release the anonymous pull check fails: make both packages public in the organisation's package settings and re-run the
+failed job. The two per-architecture images appear there as untagged versions of the adapter package; the tagged index needs them, so never delete untagged versions.

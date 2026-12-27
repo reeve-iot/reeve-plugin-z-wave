@@ -151,16 +151,15 @@ match:
 | 2 | Door Lock | Lock |
 | 3 | Thermostat Setpoint | Climate |
 | 4 | Binary Switch | Switch |
-| 5 | A Notification whose type contains `smoke` or is carbon monoxide | Smoke and CO detector |
-| 6 | A Notification whose type contains `gas` | Gas detector |
+| 5 | A `Smoke Alarm` or `CO Alarm` Notification, or a `Smoke` or `CO` Binary Sensor | Smoke and CO detector |
+| 6 | A `Gas alarm` Notification | Gas detector |
 | 7 | Multilevel Sensor, Binary Sensor, Notification or Meter | Sensor |
 | 8 | Central Scene | Scene controller |
 | 9 | None of the above | Unknown device |
 
 The order is part of the behaviour. A node that carries a detector notification and ordinary sensors is a detector, a
 node that carries scene buttons and a real load is the load (its button presses still arrive as device events), and
-smoke and carbon monoxide are tested before combustible gas. A carbon monoxide notification type contains `carbon
-monoxide`, or contains `co alarm` and not `carbon dioxide`.
+smoke and carbon monoxide are tested before combustible gas.
 
 ### Matching
 
@@ -180,18 +179,28 @@ A Meter scale is matched most specific first. `kWh` is energy. `kVAh`, `kVarh`, 
 are not mapped. After those, `W`, `V` and `A` are power, voltage and current, matched as whole unit names (`W`, `_W_`, a
 `_W` suffix) and not as substrings, so a scale such as `kVAh` never reads as voltage or current.
 
-Notification types map to canonical keys by name:
+Z-Wave JS names a Notification value by its type (`property`) and its variable (`propertyKey`), and the two together
+select the reading:
 
-| Notification type | Canonical key |
-|---|---|
-| Door/window, access control | Contact |
-| Motion detection | Motion |
-| Water alarm | Leak |
-| `occupancy` | Occupancy |
-| `tamper` | Tamper |
-| `vibration`, `glass breakage` | Vibration |
+| Type | Variable | Reading |
+|---|---|---|
+| Access Control | Door state | Contact: 22 is open (also as 5632 regular and 5633 tilted), 23 is closed |
+| Home Security | Motion sensor status | Motion |
+| Home Security | Cover status | Tamper |
+| Water Alarm | Sensor status | Leak |
+| Home monitoring | Home occupancy status | Occupancy |
+| Smoke Alarm, CO Alarm, Gas alarm | every variable | The detector's state, see below |
 
-A Binary Sensor is motion.
+Any other Notification value stays in the raw state only. Z-Wave JS reports some notifications, such as glass breakage
+or a moved product, as events without a value; the adapter does not forward those.
+
+A Binary Sensor maps by its sensor type: `Door/Window` is contact, `Water` leak, `Tamper` tamper, `Glass Break`
+vibration, and `Motion`, `Any`, `General Purpose` and `Aux` motion. When a node reports the same reading as a
+Notification and as a Binary Sensor, the Notification counts.
+
+A Multilevel Sensor reading in a unit Reeve does not use, such as VOC in ppm, illuminance in percent or current in
+milliampere, is an unmapped property with its own unit. Formaldehyde, which Z-Wave reports in mol/m³, converts to
+µg/m³.
 
 ### State
 
@@ -201,8 +210,13 @@ discovery recorded (0.12 kWh becomes 120 Wh). A Meter's scale is identified only
 because zwave-js encodes the scale as a numeric property key and the value-update payload drops the unit. The Meter
 readings of a switch are not part of its typed state.
 
-Only a switch's `currentValue` is its state. Binary and Multilevel Switch values such as `targetValue` and `duration`
-are dropped, because they would overwrite the state before the device reports its new `currentValue`.
+Only the values that carry the current state are read: `currentValue` of Binary and Multilevel Switch, the components of
+`currentColor`, `currentMode` of Door Lock, `mode`, `setpoint`, and `level` and `isLow` of Battery. Other values of
+those command classes, such as `targetValue`, `duration` or a lock's `doorStatus`, are dropped, because they would overwrite
+the state.
+
+A value of a command class the plugin does not map reaches Reeve only for an unknown device, whose raw state is the
+value reported last. For any other device it is dropped, because it would replace the typed state.
 
 Thermostat Setpoint values are keyed by their numeric setpoint type (1 heating, 2 cooling) with the readable name in
 `propertyKeyName`. Each type has its own state key, `setpoint:<type>`, so a cooling report never overwrites the
@@ -233,17 +247,18 @@ A thermostat mode maps as follows. An unrecognised mode leaves the mode unset.
 | 6 | fan only |
 | 8 | dry |
 
-Smoke, carbon monoxide and gas notification values are read as alarm event codes.
+A detector combines the variables of its alarm notifications, so an idle maintenance report never clears a detection.
 
-| Code | Meaning |
+| Variable | Meaning when it is not idle |
 |---|---|
-| 0 | normal |
-| 1, 2 | detected (critical) |
-| 3 | warning |
-| 4, 5 | end of life |
-| 6 | muted alarm |
-| 7, 8 | fault |
-| Any other non-zero code | a detection without an alarm state |
+| Sensor status, Combustible gas status, Toxic gas status | detected |
+| Alarm status 6 (smoke, CO) | muted |
+| Alarm status 3 (smoke) or 5 (gas), Test status | test |
+| Maintenance status | end of life |
+| Periodic inspection status, Dust in device status | fault |
+
+The alarm state is `critical` while anything is detected, else `warning` during a test, at end of life or with a
+fault, else `normal`.
 
 Lights are discovered, with a brightness range advertised in canonical percent (zwave-js uses 0 to 99, where 99 is 100
 percent). A light's features are not controllable, its state is not converted and takes Reeve's raw path, and lights
@@ -291,7 +306,8 @@ and neither is gas or CO concentration.
 - The adapter commands are `zwave.set_value` and `zwave.control`. Control actions are `begin_inclusion`,
   `stop_inclusion`, `inclusion_status`, `grant_security_classes`, `validate_dsk_and_enter_pin` and `refresh_info`. Their
   error codes are `s2_inclusion_disabled`, `zwavejs_server_not_ready`, `unknown_node`, `protocol_error`,
-  `invalid_strategy`, `inclusion_phase_mismatch` and `inclusion_already_running`. The adapter also answers
+  `invalid_strategy`, `inclusion_phase_mismatch`, `inclusion_already_running` and `set_value_failed`, which means that
+  zwave-js or the node refused a value. The adapter also answers
   `unknown_command`, `invalid_payload`, `handler_error` and `unknown_action`.
 
 ## Known limitations
@@ -300,3 +316,5 @@ and neither is gas or CO concentration.
 - Reeve has no action to exclude a node, rebuild routes or remove a failed node.
 - Lights have no command path and no typed state.
 - The Meter mapping covers kWh, W, V and A only.
+- A node confirms a refused command only when it supports Supervision. Without it, zwave-js reports the command as sent,
+  and only the node's next state report shows the outcome.

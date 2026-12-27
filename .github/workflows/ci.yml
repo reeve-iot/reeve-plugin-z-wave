@@ -18,6 +18,7 @@ env:
   DOTNET_NOLOGO: "1"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_VERSION: 11.0.x
+  NODE_VERSION: "26"
   PLUGINDEV_VERSION: 1.15.0
 
 jobs:
@@ -27,6 +28,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
@@ -34,7 +37,7 @@ jobs:
       - run: dotnet test ReevePluginZWave.slnx -c Release --no-build --verbosity minimal
       - name: Test the OS package notices generator
         run: sh tools/third-party-notices/test-os-packages.sh
-      - name: Pack the plugin without a signature
+      - name: Pack and validate the plugin without a signature
         run: |
           set -euo pipefail
           dotnet tool install Reeve.PluginDev --version "$PLUGINDEV_VERSION" --tool-path "$RUNNER_TEMP/tools"
@@ -42,9 +45,13 @@ jobs:
             --project src/Reeve.Plugins.ZWave/Reeve.Plugins.ZWave.csproj \
             --manifest reeve-plugin.json --out "$RUNNER_TEMP/pack-out" \
             --version 0.0.0-ci --unsigned
+          mkdir -p "$RUNNER_TEMP/layer"
+          tar -xf "$RUNNER_TEMP/pack-out/layer.tar" -C "$RUNNER_TEMP/layer"
+          "$RUNNER_TEMP/tools/reeve-plugindev" validate --manifest "$RUNNER_TEMP/pack-out/reeve-plugin.json" \
+            --dll "$(find "$RUNNER_TEMP/layer" -name Reeve.Plugins.ZWave.dll | head -n 1)"
 
   adapter-image:
-    name: Build the adapter image (${{ matrix.arch }})
+    name: Build and prove the adapter image (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
@@ -53,6 +60,8 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -61,6 +70,17 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           provenance: false
           sbom: false
-          outputs: type=cacheonly
+          load: true
+          tags: zwave-adapter:ci
           cache-from: type=gha,scope=zwave-adapter-${{ matrix.arch }}
           cache-to: type=gha,scope=zwave-adapter-${{ matrix.arch }},mode=max
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Run the plugin and the image against a simulated Z-Wave network
+        env:
+          ZWAVE_ADAPTER_IMAGE: zwave-adapter:ci
+        run: dotnet test tests/Reeve.Adapters.ZWave.SimulatorTests -c Release --verbosity minimal

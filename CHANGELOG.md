@@ -7,7 +7,7 @@ under one `vX.Y.Z` tag.
 ## [1.0.0] - Unreleased
 
 First release, built against the Reeve 1.15.0 SDK. It needs a Reeve host that provides SDK 1.15.0 or a later 1.x, and
-its release is signed over the whole build (`reeve-build-v1`), which the host requires of a multi-file build.
+its release is signed with the Reeve publisher's ML-DSA-65 key.
 
 ### Added
 
@@ -21,9 +21,10 @@ its release is signed over the whole build (`reeve-build-v1`), which the host re
 - Control of switches, door locks and thermostats. A switch with several Binary Switch endpoints appears as one
   channel per endpoint. Thermostat temperatures convert between Celsius and Fahrenheit, and setpoints are typed
   (heating and cooling).
-- Sensor readings for temperature, humidity, illuminance, CO2, VOC, particulate matter, formaldehyde, soil moisture,
+- Sensor readings for temperature, humidity, illuminance, CO2, particulate matter, formaldehyde, soil moisture,
   noise, UV, power, energy, voltage, current, contact, motion, occupancy, leak, vibration and tamper, with accumulated
-  energy converted to watt-hours.
+  energy converted to watt-hours. A reading in a unit Reeve does not use, such as VOC in ppm, keeps its own unit as an
+  unmapped property.
 - Central Scene button presses as device events: single, double and triple click, hold and release.
 - The **Add a Z-Wave device** instance action, with secure (S2, or S0 for devices that need it) and insecure
   inclusion, a security class grant step, a PIN step for the device key, and a refusal of secure inclusion until all
@@ -45,7 +46,7 @@ its release is signed over the whole build (`reeve-build-v1`), which the host re
   adapter's environment, so its logs and crash reports cannot pick them up. It still gets the keys, under its own
   variable names, when all four are configured. It runs as the same user as the adapter, so this is not isolation.
 - The adapter image's npm bundle moves `cross-spawn`, `minimatch` and `moment` to fixed releases
-  (GHSA-ghv9-86vm-4v8m, GHSA-g3hv-75wg-m249, GHSA-4p3w-j4w9-5jqw).
+  (GHSA-ghv9-86vm-4v8m, GHSA-g3hv-75wg-m249, GHSA-4p3w-j4w9-5jqw), and `ws` past GHSA-37g9-w4hg-h9qr.
 - The adapter image's base images and its Dockerfile frontend are pinned by digest and the workflows' actions by commit, and Renovate keeps both
   pins current.
 

@@ -19,7 +19,9 @@ dotnet test ReevePluginZWave.slnx -c Release
 sh tools/third-party-notices/test-os-packages.sh
 ```
 
-No suite needs Docker, a controller or a backend. CONTRIBUTING.md covers the image build and plugin package.
+None of these needs Docker, a controller or a backend. CONTRIBUTING.md covers the image build, the plugin package and
+the [simulator suite](CONTRIBUTING.md#simulated-z-wave-network), which proves the chain against zwave-js itself: run it
+after a change to the adapter, the mapping rules or the npm bundle.
 
 ## Packages and versions
 
