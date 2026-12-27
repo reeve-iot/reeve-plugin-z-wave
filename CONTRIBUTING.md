@@ -53,7 +53,7 @@ reproduce, and a new Alpine package needs `tools/third-party-notices/alpine-lice
 provides and writes the release manifest and layer:
 
 ```bash
-dotnet tool install Reeve.PluginDev --version 1.15.0 --tool-path .reeve-tools
+dotnet tool install Reeve.PluginDev --version 1.16.0 --tool-path .reeve-tools
 .reeve-tools/reeve-plugindev pack --project src/Reeve.Plugins.ZWave/Reeve.Plugins.ZWave.csproj \
   --manifest reeve-plugin.json --out pack-out --version 0.0.0-dev --unsigned
 ```

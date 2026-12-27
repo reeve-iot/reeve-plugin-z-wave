@@ -6,7 +6,7 @@ under one `vX.Y.Z` tag.
 
 ## [1.0.0] - Unreleased
 
-First release, built against the Reeve 1.15.0 SDK. It needs a Reeve host that provides SDK 1.15.0 or a later 1.x, and
+First release, built against the Reeve 1.16.0 SDK. It needs a Reeve host that provides SDK 1.16.0 or a later 1.x, and
 its release is signed with the Reeve publisher's ML-DSA-65 key.
 
 ### Added
