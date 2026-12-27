@@ -18,7 +18,7 @@ public sealed class SimulationCollection : ICollectionFixture<ZWaveSimulation>
 
 public sealed class ZWaveSimulation : IAsyncLifetime
 {
-    private const int LastInterviewedNode = 23;
+    private const int LastInterviewedNode = 26;
 
     private static readonly TimeSpan InterviewDeadline = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan StepDeadline = TimeSpan.FromSeconds(20);

@@ -159,9 +159,6 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 		node(5, [supports(CommandClasses["Binary Switch"], 2), supports(CommandClasses["Multi Channel"], 4)], {
 			endpoints: [1, 2, 3].map(() => ({ commandClasses: [supports(CommandClasses["Binary Switch"], 2)] })),
 		}),
-		node(6, [doorLock(supports), userCode(supports), battery()]),
-		node(7, [thermostatMode(), setpoints("°C", 5, 35, [[1, 20], [2, 26]]), multilevelSensor([[Sensor.AirTemperature, 0]])]),
-		node(8, [supports(CommandClasses.Supervision, 1), thermostatMode(), setpoints("°F", 40, 95, [[1, 68], [2, 78]])]),
 		node(9, [
 			multilevelSensor([
 				[Sensor.AirTemperature, 0], [Sensor.Illuminance, 1], [Sensor.Power, 0], [Sensor.Humidity, 0], [Sensor.Voltage, 0],
@@ -188,6 +185,10 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 		}),
 		node(23, [multilevelSensor([[Sensor.AirTemperature, 0, 1]])]),
 	];
+	const celsiusThermostat = (id) => node(id, [thermostatMode(), setpoints("°C", 5, 35, [[1, 20], [2, 26]]), multilevelSensor([[Sensor.AirTemperature, 0]])]);
+	const fahrenheitThermostat = (id) => node(id, [supports(CommandClasses.Supervision, 1), thermostatMode(), setpoints("°F", 40, 95, [[1, 68], [2, 78]])]);
+	const lock = (id) => node(id, [doorLock(supports), userCode(supports), battery()]);
+	nodes.push(lock(6), celsiusThermostat(7), fahrenheitThermostat(8), lock(24), celsiusThermostat(25), fahrenheitThermostat(26));
 	const simulatedNodes = (process.env.SIMULATED_NODES ?? "").split(",").filter(Boolean).map(Number);
 
 	const joining = {

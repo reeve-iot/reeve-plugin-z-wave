@@ -73,41 +73,41 @@ public sealed class DeviceTests(ZWaveSimulation simulation)
     [Fact]
     public async Task A_door_lock_reports_its_bolt_and_battery_and_never_its_user_codes()
     {
-        await simulation.DiscoveredAsync<DiscoveredLockDevice>(6);
-        await simulation.StateAsync<LockDevice>(6, state => state is { LockState: LockStateTokens.Unlocked, BatteryLevel: 87 });
+        await simulation.DiscoveredAsync<DiscoveredLockDevice>(24);
+        await simulation.StateAsync<LockDevice>(24, state => state is { LockState: LockStateTokens.Unlocked, BatteryLevel: 87 });
         const string userCode = "90210317";
 
-        await simulation.Network.ReportAsync(6, "UserCodeCCReport", new { userId = 1, userIdStatus = 1, userCode });
+        await simulation.Network.ReportAsync(24, "UserCodeCCReport", new { userId = 1, userIdStatus = 1, userCode });
         bool[] handles = [true, true, true, true];
-        await simulation.Network.ReportAsync(6, "DoorLockCCOperationReport", new
+        await simulation.Network.ReportAsync(24, "DoorLockCCOperationReport", new
         {
             currentMode = 0xff, targetMode = 0xff, outsideHandlesCanOpenDoor = handles, insideHandlesCanOpenDoor = handles,
             doorStatus = "closed", boltStatus = "locked", latchStatus = "closed",
         });
 
-        await simulation.StateAsync<LockDevice>(6, state => state is { LockState: LockStateTokens.Locked, BatteryLevel: 87 });
+        await simulation.StateAsync<LockDevice>(24, state => state is { LockState: LockStateTokens.Locked, BatteryLevel: 87 });
         simulation.Host.Frames.Frames.Should().NotContain(frame => frame.Envelope.Payload.ToString()!.Contains(userCode));
     }
 
     [Fact]
     public async Task A_celsius_thermostat_reports_its_mode_and_temperatures()
     {
-        await simulation.DiscoveredAsync<DiscoveredClimateDevice>(7);
+        await simulation.DiscoveredAsync<DiscoveredClimateDevice>(25);
 
-        await simulation.Network.ReportAsync(7, "MultilevelSensorCCReport", new { type = 1, scale = 0, value = 22.5 });
-        await simulation.Network.ReportAsync(7, "ThermostatSetpointCCReport", new { type = 2, scale = 0, value = 27 });
-        await simulation.Network.ReportAsync(7, "ThermostatModeCCReport", new { mode = 1 });
+        await simulation.Network.ReportAsync(25, "MultilevelSensorCCReport", new { type = 1, scale = 0, value = 22.5 });
+        await simulation.Network.ReportAsync(25, "ThermostatSetpointCCReport", new { type = 2, scale = 0, value = 27 });
+        await simulation.Network.ReportAsync(25, "ThermostatModeCCReport", new { mode = 1 });
 
-        await simulation.StateAsync<ClimateDevice>(7, state =>
+        await simulation.StateAsync<ClimateDevice>(25, state =>
             state is { CurrentTemperature: 22.5, TargetTemperature: 20, Mode: ClimateModeTokens.Heat });
     }
 
     [Fact]
     public async Task A_fahrenheit_thermostat_reports_celsius()
     {
-        await simulation.DiscoveredAsync<DiscoveredClimateDevice>(8);
+        await simulation.DiscoveredAsync<DiscoveredClimateDevice>(26);
 
-        await simulation.StateAsync<ClimateDevice>(8, state => state.TargetTemperature is > 19.9 and < 20.1);
+        await simulation.StateAsync<ClimateDevice>(26, state => state.TargetTemperature is > 19.9 and < 20.1);
     }
 
     [Fact]
