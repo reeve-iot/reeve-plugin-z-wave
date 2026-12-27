@@ -25,6 +25,7 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
     private readonly ConcurrentDictionary<string, TypedDiscoveredDevice> _deviceRegistry = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, ZwaveDiscoveryEnvelope> _knownNodes = new();
+    private readonly ConcurrentDictionary<int, byte> _deadNodes = new();
     private readonly object _discoveryGate = new();
     private readonly ConcurrentDictionary<int, PendingRedescribe> _pendingRedescribes = new();
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, object?>> _reportedState = new(StringComparer.Ordinal);
@@ -108,9 +109,9 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
 
         if (!_deviceRegistry.TryGetValue(deviceSourceId, out var discovered))
         {
-            throw new KeyNotFoundException(
-                $"No Z-Wave discovery record for '{deviceSourceId}'; the device's vendor keys are unknown, " +
-                "so the canonical command cannot be translated to a set-value payload.");
+            throw new KeyNotFoundException(_deadNodes.ContainsKey(nodeId)
+                ? $"Z-Wave node {nodeId} is dead: it has not answered since zwave-js started. The command was not sent."
+                : $"Z-Wave node {nodeId} is not ready: the adapter has not described it yet. The command was not sent.");
         }
 
         var wirePayload = ZWaveCommandTranslator.Translate(command, discovered);
@@ -506,9 +507,17 @@ public sealed partial class ZWavePlugin : IInputPlugin, IPluginDiagnostics, IAda
         await _hostServices.DeviceEvents.DeviceDiscoveredAsync(typed, CancellationToken.None);
     }
 
+    private Task ProcessReachabilityAsync(int nodeId, bool reachable)
+    {
+        if (reachable) _deadNodes.TryRemove(nodeId, out _);
+        else _deadNodes[nodeId] = 0;
+        return _hostServices.DeviceEvents.DeviceAvailabilityChangedAsync(BuildSourceId(nodeId), reachable, CancellationToken.None);
+    }
+
     private async Task ProcessNodeRemovedAsync(int nodeId)
     {
         _knownNodes.TryRemove(nodeId, out _);
+        _deadNodes.TryRemove(nodeId, out _);
         var sourceId = BuildSourceId(nodeId);
         _deviceRegistry.TryRemove(sourceId, out _);
         _reportedState.TryRemove(sourceId, out _);

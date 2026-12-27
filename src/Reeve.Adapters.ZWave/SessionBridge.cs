@@ -36,6 +36,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
     private readonly ConcurrentDictionary<string, DeviceStateMessage> _latestState = new();
     private readonly ConcurrentDictionary<string, string> _units = new();
     private readonly ConcurrentDictionary<int, byte> _deadNodes = new();
+    private readonly ConcurrentDictionary<int, byte> _nodesAwaitingContact = new();
     private long _valueSequence;
     private long _reseedFloor;
 
@@ -197,7 +198,10 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         {
             controller = _controllerStatus;
         }
-        states.AddRange(_knownNodes.Keys.Select(nodeId => BuildReachabilityState(nodeId, controller is not { Ready: false } && !_deadNodes.ContainsKey(nodeId))));
+        states.AddRange(_knownNodes.Keys.Union(_nodesAwaitingContact.Keys)
+            .Select(nodeId => (NodeId: nodeId, Reachable: controller is not { Ready: false } && !_deadNodes.ContainsKey(nodeId)))
+            .Where(node => !node.Reachable || !_nodesAwaitingContact.ContainsKey(node.NodeId))
+            .Select(node => BuildReachabilityState(node.NodeId, node.Reachable)));
         if (controller is not null) states.Add(BuildControllerState(controller));
         return ValueTask.FromResult(new SnapshotPayload(devices, states));
     }
@@ -401,7 +405,6 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
 
             var read = await _wsClient.ReadNodeAsync(nodeId, node =>
             {
-                List<DeviceStateMessage> reseeded;
                 lock (nodeLock)
                 {
                     if (timeout.IsCancellationRequested ||
@@ -412,10 +415,9 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
                         return;
                     }
                     _pendingNodeRefreshes.TryRemove(new KeyValuePair<int, PendingNodeRefresh>(nodeId, pending));
-                    reseeded = ApplyNodeLocked(node);
+                    PublishNode(node, ApplyNodeLocked(node));
                     committed = node;
                 }
-                PublishNode(node, reseeded);
             }, timeout.Token);
             if (!read)
             {
@@ -448,8 +450,6 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         }
         finally
         {
-            NodeInfo? deferred = null;
-            List<DeviceStateMessage> reseeded = [];
             lock (nodeLock)
             {
                 _pendingNodeRefreshes.TryRemove(new KeyValuePair<int, PendingNodeRefresh>(nodeId, pending));
@@ -457,13 +457,8 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
                     pending.Completion.Task is { IsCompletedSuccessfully: true, Result.Completed: true } &&
                     Volatile.Read(ref _connectionGeneration) == connectionGeneration)
                 {
-                    deferred = node;
-                    reseeded = ApplyNodeLocked(node);
+                    PublishNode(node, ApplyNodeLocked(node));
                 }
-            }
-            if (deferred is not null)
-            {
-                PublishNode(deferred, reseeded);
             }
         }
     }
@@ -874,19 +869,22 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
 
     private Task OnNodeAddedAsync(NodeAddedEvent evt)
     {
-        var nodeLock = GetNodeLock(evt.NodeId);
-        List<DeviceStateMessage> reseeded;
-        lock (nodeLock)
+        if (evt.Node.AwaitsContact)
+        {
+            KeepUntilContact(evt.Node);
+            return Task.CompletedTask;
+        }
+
+        lock (GetNodeLock(evt.NodeId))
         {
             if (_pendingNodeRefreshes.TryGetValue(evt.NodeId, out var pending))
             {
                 pending.DeferredNode = evt.Node;
                 return Task.CompletedTask;
             }
-            reseeded = ApplyNodeLocked(evt.Node);
+            PublishNode(evt.Node, ApplyNodeLocked(evt.Node));
         }
 
-        PublishNode(evt.Node, reseeded);
         if (evt.IsInclusion)
         {
             _metrics.InclusionEventsPublished.Add(1);
@@ -894,10 +892,28 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         return Task.CompletedTask;
     }
 
+    private void KeepUntilContact(NodeInfo node)
+    {
+        lock (GetNodeLock(node.NodeId))
+        {
+            _nodesAwaitingContact[node.NodeId] = 0;
+            if (node.IsDead)
+            {
+                _deadNodes[node.NodeId] = 0;
+                _client?.PublishAsync(BuildReachabilityState(node.NodeId, reachable: false));
+            }
+            else
+            {
+                _deadNodes.TryRemove(node.NodeId, out _);
+            }
+        }
+    }
+
     private List<DeviceStateMessage> ApplyNodeLocked(NodeInfo node)
     {
         _nodeGenerations.AddOrUpdate(node.NodeId, 1, static (_, generation) => generation + 1);
         _knownNodes[node.NodeId] = node;
+        _nodesAwaitingContact.TryRemove(node.NodeId, out _);
         if (node.IsDead) _deadNodes[node.NodeId] = 0;
         else _deadNodes.TryRemove(node.NodeId, out _);
         RecordUnits(node);
@@ -945,7 +961,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
     {
         if (reachable) _deadNodes.TryRemove(nodeId, out _);
         else _deadNodes[nodeId] = 0;
-        if (_knownNodes.ContainsKey(nodeId)) _client?.PublishAsync(BuildReachabilityState(nodeId, reachable));
+        if (_knownNodes.ContainsKey(nodeId) || _nodesAwaitingContact.ContainsKey(nodeId)) _client?.PublishAsync(BuildReachabilityState(nodeId, reachable));
         return Task.CompletedTask;
     }
 
@@ -1019,6 +1035,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             _units.TryRemove(key, out _);
         }
         _deadNodes.TryRemove(nodeId, out _);
+        _nodesAwaitingContact.TryRemove(nodeId, out _);
 
         _client?.PublishAsync(BuildStatusState(sourceId, new Dictionary<string, object> { [ZWaveStateTelemetryKeys.NodeRemoved] = true }));
         return Task.CompletedTask;

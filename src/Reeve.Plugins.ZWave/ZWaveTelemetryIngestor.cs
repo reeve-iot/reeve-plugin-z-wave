@@ -40,7 +40,7 @@ public sealed partial class ZWavePlugin
 
         if (ReadFlag(message, ZWaveStateTelemetryKeys.NodeReachable) is { } reachable)
         {
-            return _hostServices.DeviceEvents.DeviceAvailabilityChangedAsync(BuildSourceId(nodeId), reachable, CancellationToken.None);
+            return ProcessReachabilityAsync(nodeId, reachable);
         }
 
         var telemetryJson = JsonSerializer.Serialize(message.Telemetry!, ZWavePluginJson.Default.IDictionaryStringObject);

@@ -519,7 +519,8 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
             ProductType: ReadHexId(nodeObj["productType"]),
             DeviceClass: ((nodeObj["deviceClass"] as JsonObject)?["generic"] as JsonObject)?["label"]?.GetValue<string>(),
             Values: values,
-            IsDead: nodeObj["status"] is JsonValue status && status.TryGetValue<int>(out var statusCode) && statusCode == DeadNodeStatus);
+            IsDead: nodeObj["status"] is JsonValue status && status.TryGetValue<int>(out var statusCode) && statusCode == DeadNodeStatus,
+            AwaitsContact: ReadBool(nodeObj["ready"]) == false && ReadLooseString(nodeObj["interviewStage"]) == CompletedInterviewStage);
     }
 
     private static bool IsSecretValue(JsonObject value, JsonObject? metadata) =>
@@ -528,6 +529,8 @@ public sealed class ZwaveJsWebSocketClient : IZwaveJsWebSocketClient
         || (metadata?["secret"] is JsonValue secret && secret.TryGetValue<bool>(out var isSecret) && isSecret);
 
     private const int DeadNodeStatus = 3;
+
+    private const string CompletedInterviewStage = "Complete";
 
     private static string? ReadHexId(JsonNode? node) =>
         node is JsonValue v && v.TryGetValue<int>(out var id)

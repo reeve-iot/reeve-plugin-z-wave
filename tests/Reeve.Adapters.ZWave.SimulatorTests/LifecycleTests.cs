@@ -12,6 +12,7 @@ public sealed class LifecycleTests
 {
     private const int Switch = 20;
     private const int NodesInTheNetwork = 25;
+    private const int SleepingSensor = 27;
 
     private static readonly TimeSpan LongerThanTheInclusionLease = TimeSpan.FromSeconds(50);
 
@@ -73,6 +74,33 @@ public sealed class LifecycleTests
 
             Descriptions(simulation).Should().Equal(before);
         }
+    }
+
+    [Fact]
+    public async Task A_dead_and_a_sleeping_device_stay_the_devices_they_were_when_the_adapter_restarts()
+    {
+        await using var simulation = await ZWaveSimulation.StartAsync([Switch, SleepingSensor]);
+        await simulation.DiscoveredAsync<DiscoveredSwitchDevice>(Switch);
+        await simulation.Network.ReportAsync(SleepingSensor, "WakeUpCCWakeUpNotification", new { });
+        await simulation.StateAsync<SensorDevice>(SleepingSensor, state => state.Temperature == 21.5);
+        await simulation.Network.SetPoweredAsync(Switch, false);
+        var announced = simulation.Announcements(Switch).Count;
+        var announcedSensor = simulation.Announcements(SleepingSensor).Count;
+
+        await simulation.RestartAdapterAsync();
+        await simulation.AvailabilityAsync(Switch, online: false);
+        await simulation.AvailabilityAsync(SleepingSensor, online: true);
+
+        simulation.Announcements(Switch).Should().HaveCount(announced);
+        simulation.Announcements(SleepingSensor).Skip(announcedSensor).Should().NotBeEmpty().And.AllBeOfType<DiscoveredSensorDevice>();
+        var command = () => simulation.Host.Input.SendDeviceCommandAsync(ZWaveSimulation.SourceId(Switch),
+            DeviceCommand.Single(DeviceType.Switch, DeviceCommandValue.Toggle("switch.channels[1].isOn", true)), CancellationToken.None);
+        await command.Should().ThrowAsync<InvalidOperationException>().WithMessage("The node did not acknowledge the command*");
+
+        await simulation.Network.SetPoweredAsync(Switch, true);
+        await simulation.Network.ReportAsync(Switch, "BinarySwitchCCReport", new { currentValue = false });
+        await simulation.AvailabilityAsync(Switch, online: true);
+        await command();
     }
 
     private static string[] Descriptions(ZWaveSimulation simulation) =>

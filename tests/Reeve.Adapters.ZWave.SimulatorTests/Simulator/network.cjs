@@ -189,6 +189,8 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 	const fahrenheitThermostat = (id) => node(id, [supports(CommandClasses.Supervision, 1), thermostatMode(), setpoints("°F", 40, 95, [[1, 68], [2, 78]])]);
 	const lock = (id) => node(id, [doorLock(supports), userCode(supports), battery()]);
 	nodes.push(lock(6), celsiusThermostat(7), fahrenheitThermostat(8), lock(24), celsiusThermostat(25), fahrenheitThermostat(26));
+	const sleepingSensor = 27;
+	nodes.push(node(sleepingSensor, [supports(CommandClasses["Wake Up"], 2), multilevelSensor([[Sensor.AirTemperature, 0]])], { isListening: false, isFrequentListening: false }));
 	const simulatedNodes = (process.env.SIMULATED_NODES ?? "").split(",").filter(Boolean).map(Number);
 
 	const joining = {
@@ -282,13 +284,19 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 		S2_AccessControl: randomBytes(16), S2_Authenticated: randomBytes(16), S2_Unauthenticated: randomBytes(16), S0_Legacy: randomBytes(16),
 	};
 
+	const survivesAHostThatIsGone = (controller) => {
+		const expectHostACK = controller.expectHostACK.bind(controller);
+		controller.expectHostACK = (...expected) => expectHostACK(...expected).catch(() => undefined);
+	};
+
 	return {
 		controller: {
 			behaviors: [reportsItsInclusionMode, splitsTcpChunksIntoSerialFrames, answersAStopWithoutARunningInclusion],
 			securityKeys: placeholderKeysReplacedByTheKeyExchange,
 		},
-		nodes: simulatedNodes.length === 0 ? nodes : nodes.filter(({ id }) => simulatedNodes.includes(id)),
+		nodes: nodes.filter(({ id }) => (simulatedNodes.length === 0 ? id !== sleepingSensor : simulatedNodes.includes(id))),
 		onInit(controller) {
+			survivesAHostThatIsGone(controller);
 			createInterface({ input: process.stdin }).on("line", async (line) => {
 				const { id, operation, ...request } = JSON.parse(line);
 				try {

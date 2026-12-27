@@ -23,7 +23,8 @@ its release is signed with the Reeve publisher's ML-DSA-65 key.
   (heating and cooling). A command that the device refuses or does not answer, or that finds no controller, fails with
   the reason, and so does a command for a device the plugin cannot control.
 - Availability: a node that zwave-js marks as dead is unavailable, and a lost controller makes every device unavailable
-  and the plugin unhealthy, with the cause in its health.
+  and the plugin unhealthy, with the cause in its health. A dead node stays the device it was when the
+  adapter restarts.
 - Sensor readings for temperature, humidity, illuminance, CO2, particulate matter, formaldehyde, soil moisture,
   noise, UV, power, energy, voltage, current, contact, motion, occupancy, leak, vibration and tamper, with accumulated
   energy converted to watt-hours, and a low battery warning. Produced energy and power stay apart from consumed, and

@@ -998,9 +998,42 @@ public sealed class SessionBridgeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_dead_node_without_values_after_a_restart_is_only_reported_unreachable()
+    {
+        var node = SeedNode(60);
+
+        await _ws.RaiseNodeAddedAsync(node with { Node = node.Node with { AwaitsContact = true } });
+        (await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token)).States.Should().BeEmpty("zwave-js has not decided yet whether the node answers");
+        await _ws.RaiseNodeReachabilityChangedAsync(60, reachable: false);
+
+        await _gateway.WaitUntilAsync(() => _gateway.Statuses().Any(), _cts.Token);
+        Reachable(_gateway.Statuses().Single()).Should().BeFalse();
+        _gateway.Discovered().Should().BeEmpty("a description without values would take the device its type");
+        (await ReachableInSnapshotAsync(60)).Should().BeFalse();
+        (await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token)).Devices.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_known_node_keeps_its_description_until_zwave_js_reaches_it_again()
+    {
+        await _ws.RaiseNodeAddedAsync(NodeInfo(61, "Known", endpoint: 1));
+        var node = SeedNode(61);
+
+        await _ws.RaiseNodeAddedAsync(node with { Node = node.Node with { AwaitsContact = true, IsDead = true } });
+
+        var snapshot = await ((IWorkloadSessionOwner)_bridge).BuildSnapshotAsync(_cts.Token);
+        snapshot.Devices.Single().Model.Should().Be("Known");
+        (await ReachableInSnapshotAsync(61)).Should().BeFalse();
+        await _ws.RaiseNodeAddedAsync(NodeInfo(61, "Answered", endpoint: 1));
+        (await ReachableInSnapshotAsync(61)).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task A_lost_controller_is_reported_with_its_cause_and_makes_every_node_unreachable()
     {
         await _ws.RaiseNodeAddedAsync(SeedNode(52));
+        var awaitingContact = SeedNode(53);
+        await _ws.RaiseNodeAddedAsync(awaitingContact with { Node = awaitingContact.Node with { AwaitsContact = true } });
         _bridge.SetDiscoveryReadyForTest();
         _bridge.PublishHealthIfChanged();
 
@@ -1012,6 +1045,7 @@ public sealed class SessionBridgeTests : IAsyncLifetime
         ControllerReports().Select(report => GetBool(report.Telemetry[ZWaveStateTelemetryKeys.ControllerReady])).Should().Equal(true, false);
         ControllerReports()[^1].Telemetry[ZWaveStateTelemetryKeys.ControllerError].ToString().Should().Be("Failed to open the serial port (ZW0100)");
         (await ReachableInSnapshotAsync(52)).Should().BeFalse();
+        (await ReachableInSnapshotAsync(53)).Should().BeFalse();
     }
 
     [Fact]

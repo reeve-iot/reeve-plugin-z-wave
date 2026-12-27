@@ -155,7 +155,8 @@ public sealed record NodeInfo(
     string? ProductType,
     string? DeviceClass,
     IReadOnlyList<NodeValueInfo>? Values,
-    bool IsDead = false);
+    bool IsDead = false,
+    bool AwaitsContact = false);
 
 public sealed record NodeValueUnitEvent(
     int NodeId,

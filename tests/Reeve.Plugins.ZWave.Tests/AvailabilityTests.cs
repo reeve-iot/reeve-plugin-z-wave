@@ -1,6 +1,7 @@
 using AwesomeAssertions;
 using Reeve.Adapters.Protocol;
 using Reeve.Adapters.ZWave.Contracts;
+using Reeve.Contracts.Devices.Canonical;
 using Reeve.PluginAbstractions;
 using Reeve.PluginAbstractions.Diagnostics;
 using Reeve.PluginAuthoring.TestKit;
@@ -105,5 +106,17 @@ public sealed class AvailabilityTests : IDisposable
         await FluentActions.Awaiting(() => _plugin.SendDeviceCommandAsync("home:7", "state", "{\"state\":true}", CancellationToken.None)).Should().ThrowAsync<InvalidOperationException>();
 
         _plugin.GetHealth().Message.Should().Contain("not connected to Reeve");
+    }
+
+    [Theory]
+    [InlineData(true, "Z-Wave node 7 is dead*")]
+    [InlineData(false, "Z-Wave node 7 is not ready*")]
+    public async Task A_command_to_a_node_that_was_not_described_names_the_reason(bool dead, string message)
+    {
+        if (dead) await ReportAsync("workload:7", new() { [ZWaveStateTelemetryKeys.NodeReachable] = false });
+        var command = DeviceCommand.Single(DeviceType.Switch, DeviceCommandValue.Toggle("switch.channels[1].isOn", true));
+
+        await FluentActions.Awaiting(() => _plugin.SendDeviceCommandAsync("home:7", command, CancellationToken.None))
+            .Should().ThrowAsync<KeyNotFoundException>().WithMessage(message);
     }
 }

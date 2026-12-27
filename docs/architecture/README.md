@@ -58,6 +58,9 @@ The last error is the error zwave-js threw, taken from the server's output, else
 health frames to the plugin, so the adapter also publishes the controller's status as a state frame, described under
 [availability](#availability).
 
+To stop the server, the supervisor sends SIGTERM and kills it only when it has not exited after 3 seconds. zwave-js
+writes its cache with a delay, and a killed server would lose the interview it has just finished.
+
 The supervisor does not start the server at all when the network keys are incomplete, malformed or repeated. The keys
 are optional as a set, but a network that has secure nodes must never come up without them.
 
@@ -106,10 +109,21 @@ id `<instance>:controller`: false when the connection to zwave-js is lost or the
 node inventory has been replayed. Both are part of the snapshot, after the values, because a value marks a device
 online. A starting adapter publishes no controller status until it knows one.
 
+After a restart, zwave-js restores its nodes from the cache. A sleeping node is ready at once, with its cached values.
+A mains-powered node has to answer first. Until it does, zwave-js lists it with `ready: false`, a complete interview and
+no values. The adapter does not describe such a node: a description without values would turn the device into an unknown
+one. It keeps the description it has, or Reeve keeps the device it stored, and only `nodeReachable: false` is sent once
+zwave-js marks the node dead. The full description follows when the node answers, and a node that Reeve does not know
+yet appears only then. A node whose interview is not complete
+is described at once and again when it is ready.
+
 The plugin passes `nodeReachable` on as the device's availability. On `controllerReady: false` it marks every device it
 knows unavailable and reports itself `Unhealthy` with the cause. An adapter that is gone publishes nothing, so the plugin
 also reads the ownership of the session every 10 seconds. Without a session, or with one on another replica, its health
 is `Unknown`: the host judges a lost session itself, and only the replica that holds it hears the controller.
+
+The plugin refuses a command for a node that was not described since the plugin started. The error says whether the node
+is dead or not ready.
 
 #### Inclusion
 

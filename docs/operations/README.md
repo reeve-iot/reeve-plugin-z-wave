@@ -177,7 +177,8 @@ lock, for example) can still fail later. In both cases its next state report sho
 A command that times out, or whose connection is lost before the answer, may have been carried out too, and its error
 says so.
 
-A node that zwave-js marks as dead is unavailable in Reeve until it answers again. When the controller is lost, every
+A node that zwave-js marks as dead is unavailable in Reeve until it answers again. It stays the device it was, also when
+the adapter restarts meanwhile. When the controller is lost, every
 device becomes unavailable until the adapter has it back. zwave-js itself needs about 10 seconds to give up on a lost
 controller, and about 10 more until the health names the cause. A battery device that sleeps stays available.
 

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 using Reeve.Adapters.Protocol.Session.Client;
@@ -10,6 +11,10 @@ namespace Reeve.Adapters.ZWave;
 internal sealed partial class ZwaveJsServerProcess : IZwaveJsServerProcess
 {
     private const string NodeExecutable = "node";
+
+    private static readonly TimeSpan GracefulStopTimeout = TimeSpan.FromSeconds(3);
+
+    private static readonly TimeSpan KillTimeout = TimeSpan.FromSeconds(2);
 
     private readonly ZWaveAdapterOptions _options;
     private readonly ILogger<ZwaveJsServerProcess> _logger;
@@ -168,13 +173,24 @@ internal sealed partial class ZwaveJsServerProcess : IZwaveJsServerProcess
 
         try
         {
+            _process.SafeHandle.Signal(PosixSignal.SIGTERM);
+            if (await ExitsWithinAsync(_process, GracefulStopTimeout, cancellationToken)) return;
+
             _process.Kill(entireProcessTree: true);
         }
         catch (InvalidOperationException)
         {
         }
 
-        await Task.WhenAny(_process.WaitForExitAsync(cancellationToken), Task.Delay(2000, cancellationToken));
+        await ExitsWithinAsync(_process, KillTimeout, cancellationToken);
+    }
+
+    private static async Task<bool> ExitsWithinAsync(Process process, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout);
+        await process.WaitForExitAsync(deadline.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        return process.HasExited;
     }
 
     public async ValueTask DisposeAsync()
