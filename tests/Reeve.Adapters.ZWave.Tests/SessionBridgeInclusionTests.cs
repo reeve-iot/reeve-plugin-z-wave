@@ -70,6 +70,27 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         await _client.DisposeAsync();
     }
 
+    [Fact]
+    public async Task A_begin_waits_until_zwave_js_has_answered_a_running_stop()
+    {
+        var stopped = new TaskCompletionSource<ZwaveJsResultEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ws.StopInclusionResponder = () => stopped.Task;
+
+        var stop = HandleAsync(new ZwaveControlCommand(InstanceId, Guid.NewGuid(), "stop_inclusion", null, null));
+        var begin = HandleAsync(new ZwaveControlCommand(InstanceId, Guid.NewGuid(), "begin_inclusion", null, "Insecure"));
+        _ws.ControlActions.Should().Equal("stop_inclusion");
+
+        stopped.SetResult(new ZwaveJsResultEnvelope("m", true, null, null, null));
+
+        (await stop).Success.Should().BeTrue();
+        (await begin).Success.Should().BeTrue();
+        _ws.ControlActions.Should().Equal("stop_inclusion", "begin_inclusion");
+    }
+
+    private Task<AdapterCommandResponse> HandleAsync(ZwaveControlCommand command) =>
+        _bridge.HandleCommandAsync(
+            new AdapterCommand(SessionBridge.ControlCommandKind, command.CorrelationId, JsonSerializer.Serialize(command)), _cts.Token).AsTask();
+
     [Theory]
     [InlineData("Default", 0)]
     [InlineData("Insecure", 2)]
@@ -477,15 +498,17 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
     {
         await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
         _time.Advance(TimeSpan.FromMinutes(5));
+        var concurrentBegin = Task.CompletedTask;
         _ws.StopInclusionResponder = async () =>
         {
             _ws.StopInclusionResponder = null;
             await _ws.RaiseInclusionProgressAsync(new ZwaveJsInclusionEvent("node added", NodeId: 6));
-            await _bridge.HandleCommandAsync(Control("begin_inclusion", strategy: "Default", flowId: "flow-3"), _cts.Token);
+            concurrentBegin = _bridge.HandleCommandAsync(Control("begin_inclusion", strategy: "Default", flowId: "flow-3"), _cts.Token).AsTask();
             return ControllerAnswer(true);
         };
 
         var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
+        await concurrentBegin;
 
         response.ErrorCode.Should().Be(ZwaveErrorCodes.InclusionAlreadyRunning);
         _ws.ControlActions.Should().Equal("begin_inclusion", "stop_inclusion", "begin_inclusion");
@@ -523,13 +546,15 @@ public sealed class SessionBridgeInclusionTests : IAsyncLifetime
         await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-1");
         _time.Advance(TimeSpan.FromMinutes(5));
         _ws.StopInclusionResponder = () => Task.FromResult(ControllerAnswer(false));
-        _ws.BeginInclusionResponder = async _ =>
+        var concurrentStop = Task.CompletedTask;
+        _ws.BeginInclusionResponder = _ =>
         {
-            await _bridge.HandleCommandAsync(Control("stop_inclusion", flowId: stopper), _cts.Token);
-            return ControllerAnswer(true);
+            concurrentStop = _bridge.HandleCommandAsync(Control("stop_inclusion", flowId: stopper), _cts.Token).AsTask();
+            return Task.FromResult(ControllerAnswer(true));
         };
 
         var response = await ControlAsync("begin_inclusion", strategy: "Default", flowId: "flow-2");
+        await concurrentStop;
 
         response.Success.Should().BeTrue();
         (await StatusAsync()).Phase.Should().Be(ZwaveInclusionPhases.Idle, "the stop already ended the new inclusion");

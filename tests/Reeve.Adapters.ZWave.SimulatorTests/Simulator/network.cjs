@@ -6,7 +6,7 @@ const { createInterface } = require("node:readline");
 module.exports.default = ({ require: requireFromZwaveJs }) => {
 	const cc = requireFromZwaveJs("@zwave-js/cc");
 	const { CommandClasses, SecurityClass, dskToString } = requireFromZwaveJs("@zwave-js/core");
-	const { AddNodeToNetworkRequest, AddNodeType } = requireFromZwaveJs("@zwave-js/serial/serialapi");
+	const { AddNodeStatus, AddNodeToNetworkRequest, AddNodeToNetworkRequestStatusReport, AddNodeType } = requireFromZwaveJs("@zwave-js/serial/serialapi");
 	const { createMockZWaveRequestFrame } = requireFromZwaveJs("@zwave-js/testing");
 
 	const Notification = { Smoke: 1, CarbonMonoxide: 2, Water: 5, AccessControl: 6, HomeSecurity: 7, Gas: 18, HomeMonitoring: 22 };
@@ -238,10 +238,17 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 	};
 
 	const controllerInclusionState = "inclusionState";
-	const ignoresAStopWithoutARunningInclusion = {
-		onHostMessage: (controller, message) =>
-			message instanceof AddNodeToNetworkRequest && message.addNodeType === AddNodeType.Stop
-			&& !controller.state.get(controllerInclusionState),
+	const answersAStopWithoutARunningInclusion = {
+		async onHostMessage(controller, message) {
+			if (!(message instanceof AddNodeToNetworkRequest) || message.addNodeType !== AddNodeType.Stop) return false;
+			if (controller.state.get(controllerInclusionState)) return false;
+			if (message.callbackId !== 0) {
+				await controller.sendMessageToHost(
+					new AddNodeToNetworkRequestStatusReport({ callbackId: message.callbackId, status: AddNodeStatus.Failed }),
+				);
+			}
+			return true;
+		},
 	};
 
 	const placeholderKeysReplacedByTheKeyExchange = {
@@ -250,7 +257,7 @@ module.exports.default = ({ require: requireFromZwaveJs }) => {
 
 	return {
 		controller: {
-			behaviors: [splitsTcpChunksIntoSerialFrames, ignoresAStopWithoutARunningInclusion],
+			behaviors: [splitsTcpChunksIntoSerialFrames, answersAStopWithoutARunningInclusion],
 			securityKeys: placeholderKeysReplacedByTheKeyExchange,
 		},
 		nodes,

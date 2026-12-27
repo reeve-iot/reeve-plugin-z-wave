@@ -103,6 +103,9 @@ applies. Because zwave-js ignores `stopInclusion` once it has found the node, a 
 answers the pending request with no granted classes or an invalid PIN, so zwave-js aborts the bootstrap at once and the
 node joins without security.
 
+The adapter sends zwave-js one begin or stop at a time and waits for its answer. A begin that overlaps a finishing stop
+would never be answered, because zwave-js discards every inclusion task when the stop ends.
+
 ### Plugin
 
 Discovery frames carry the vendor value-descriptor list as a JSON string in metadata. The plugin classifies the node

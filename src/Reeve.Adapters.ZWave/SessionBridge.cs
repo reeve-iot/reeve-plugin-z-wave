@@ -43,6 +43,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
     private string? _inclusionOwner;
     private DateTimeOffset _inclusionOwnerSeenAt;
     private long _inclusionGeneration;
+    private readonly SemaphoreSlim _inclusionCommand = new(1, 1);
     private static readonly TimeSpan InclusionLease = TimeSpan.FromSeconds(30);
     private readonly SemaphoreSlim _loopWake = new(0, 1);
 
@@ -444,7 +445,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         ZwaveJsResultEnvelope result;
         try
         {
-            result = await _wsClient.BeginInclusionAsync(new BeginInclusionArgs(new InclusionOptions(strategy)), CancellationToken.None);
+            result = await SendInclusionCommandAsync(() => _wsClient.BeginInclusionAsync(new BeginInclusionArgs(new InclusionOptions(strategy)), CancellationToken.None));
         }
         catch
         {
@@ -459,6 +460,19 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
             ? Refusal(ZwaveErrorCodes.ZwaveJsServerNotReady,
                 "The controller did not start inclusion; it may be busy with another network operation.")
             : result;
+    }
+
+    private async Task<ZwaveJsResultEnvelope> SendInclusionCommandAsync(Func<Task<ZwaveJsResultEnvelope>> send)
+    {
+        await _inclusionCommand.WaitAsync();
+        try
+        {
+            return await send();
+        }
+        finally
+        {
+            _inclusionCommand.Release();
+        }
     }
 
     internal static bool TryMapInclusionStrategy(string? strategy, out int zwaveJsStrategy)
@@ -512,7 +526,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         {
             _logger.LogWarning(ex, "Could not refuse the pending {Phase} request before stopping inclusion", interruptedPhase);
         }
-        return await _wsClient.StopInclusionAsync(CancellationToken.None);
+        return await SendInclusionCommandAsync(() => _wsClient.StopInclusionAsync(CancellationToken.None));
     }
 
     private enum InclusionClaim
@@ -557,7 +571,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         _logger.LogWarning("Taking over an inclusion whose flow has not polled for {LeaseSeconds}s", InclusionLease.TotalSeconds);
         try
         {
-            var stopped = await _wsClient.StopInclusionAsync(CancellationToken.None);
+            var stopped = await SendInclusionCommandAsync(() => _wsClient.StopInclusionAsync(CancellationToken.None));
             if (!stopped.Success)
             {
                 _logger.LogWarning("Could not stop the abandoned inclusion: {Error}", stopped.Message ?? stopped.ErrorCode);
@@ -594,7 +608,7 @@ public sealed class SessionBridge : BackgroundService, IWorkloadSessionOwner
         ZwaveJsResultEnvelope result;
         try
         {
-            result = await _wsClient.BeginInclusionAsync(new BeginInclusionArgs(new InclusionOptions(strategy)), CancellationToken.None);
+            result = await SendInclusionCommandAsync(() => _wsClient.BeginInclusionAsync(new BeginInclusionArgs(new InclusionOptions(strategy)), CancellationToken.None));
         }
         catch
         {

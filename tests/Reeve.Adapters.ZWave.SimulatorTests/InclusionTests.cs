@@ -38,7 +38,8 @@ public sealed class InclusionTests(ZWaveSimulation simulation)
         throw new TimeoutException();
     }
 
-    private static ConfigFlowStep NextStep(ConfigFlowResult result) => result.Should().BeOfType<ConfigFlowResult.NextStep>().Subject.Step;
+    private static ConfigFlowStep NextStep(ConfigFlowResult result) =>
+        result.Should().BeOfType<ConfigFlowResult.NextStep>("the flow answered {0}", result).Subject.Step;
 
     [Fact]
     public async Task An_insecure_device_joins_and_becomes_a_device_that_takes_commands()
