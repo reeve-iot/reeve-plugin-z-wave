@@ -18,7 +18,7 @@ FROM node:26.13-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43
 WORKDIR /opt/zwave-js-server
 
 COPY src/Reeve.Adapters.ZWave/package.json src/Reeve.Adapters.ZWave/package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev --ignore-scripts
 
 RUN mkdir -p bin && ln -s ../node_modules/@zwave-js/server/dist-cjs/bin/server.js bin/server.js && test -e bin/server.js
 
